@@ -393,6 +393,7 @@ def agent_config(settings: Settings) -> AgentConfig:
         retry_max_delay_s=settings.agent_retry_max_delay_s,
         tool_timeout_s=settings.agent_tool_timeout_s,
         max_run_s=settings.agent_max_run_s,
+        defense=settings.agent_injection_defense,
     )
 
 

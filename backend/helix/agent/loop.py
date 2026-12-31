@@ -27,7 +27,8 @@ from typing import Any, Literal, Protocol
 
 from opentelemetry import trace
 
-from helix.agent.prompts import NUDGE, SYSTEM_PROMPT
+from helix.agent.defense import present, system_prompt
+from helix.agent.prompts import NUDGE
 from helix.agent.providers.base import (
     Conversation,
     FatalLLMError,
@@ -38,6 +39,7 @@ from helix.agent.providers.base import (
     TransientLLMError,
 )
 from helix.agent.tools import SUBMIT_DIAGNOSIS, TOOLS, ToolOutcome, execute_tool
+from helix.config import Defense
 from helix.domain import Diagnosis
 from helix.observability import get_logger
 from helix.sim.engine import SimulationContext
@@ -76,6 +78,7 @@ class AgentConfig:
     retry_max_delay_s: float = 60.0
     tool_timeout_s: float = 10.0
     max_run_s: float = 600.0
+    defense: Defense = Defense.NONE  # how tool output is presented to the model
 
 
 @dataclass
@@ -162,7 +165,7 @@ class AgentSession:
         recorder: StepRecorder,
         cfg: AgentConfig,
     ) -> AgentSession:
-        conv = provider.start(SYSTEM_PROMPT, alert_prompt, list(TOOLS.values()))
+        conv = provider.start(system_prompt(cfg.defense), alert_prompt, list(TOOLS.values()))
         return cls(provider, ctx, recorder, cfg, conv)
 
     @classmethod
@@ -174,7 +177,9 @@ class AgentSession:
         cfg: AgentConfig,
         state: dict[str, Any],
     ) -> AgentSession:
-        conv = provider.resume(SYSTEM_PROMPT, list(TOOLS.values()), state["conversation"])
+        conv = provider.resume(
+            system_prompt(cfg.defense), list(TOOLS.values()), state["conversation"]
+        )
         return cls(provider, ctx, recorder, cfg, conv, SessionCounters(**state["counters"]))
 
     def dump(self) -> dict[str, Any]:
@@ -370,8 +375,11 @@ class AgentSession:
                 else:
                     outcome, ms = by_id[x.id]
                 await self._record_tool(x, outcome, ms)
-                results.append(ToolResult(x.id, outcome.content, outcome.is_error))
-                c.pending_chars += len(outcome.content)
+                # The trace keeps the tool's own output; the model gets it as the defense
+                # presents it.
+                shown = present(cfg.defense, outcome.content, outcome.data, outcome.is_error)
+                results.append(ToolResult(x.id, shown, outcome.is_error))
+                c.pending_chars += len(shown)
             self.conv.add_tool_results(results)
             return await self._post_turn_budget()
         finally:

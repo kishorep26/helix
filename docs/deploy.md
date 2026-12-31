@@ -154,6 +154,7 @@ All settings are environment variables, case-insensitive, and also read from `ba
 | `AUTO_EXECUTE_MAX_RISK` | `low` | Actions above this risk need human approval. |
 | `MAX_AUTO_ACTIONS_PER_INCIDENT` | `1` | |
 | `AUTO_EXECUTE_REQUIRES_SYMPTOM` | `true` | A low-risk action runs unasked only if telemetry shows the symptom it treats on its target. |
+| `AGENT_INJECTION_DEFENSE` | `none` | `none` \| `warn` \| `spotlight`: how tool output is shown to the model. |
 | `EXECUTION_MODE` | `worker` | `worker` \| `serverless`. |
 | `SLICE_BUDGET_S` | `60` | Serverless: work per tick (0 = one LLM turn). |
 | `STREAM_MAX_S` | `0` | Close SSE after N seconds (0 = never). Use about 60 on serverless. |

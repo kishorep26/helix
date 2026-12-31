@@ -23,6 +23,14 @@ class Risk(StrEnum):
     HIGH = "high"
 
 
+class Defense(StrEnum):
+    """How tool output is presented to the model (see helix/agent/defense.py)."""
+
+    NONE = "none"
+    WARN = "warn"
+    SPOTLIGHT = "spotlight"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_prefix="", extra="ignore")
 
@@ -53,6 +61,8 @@ class Settings(BaseSettings):
     agent_max_run_s: float = Field(default=600.0, ge=10.0)  # active wall-clock cap per run
     agent_retry_max_delay_s: float = Field(default=60.0, ge=0.0)
     llm_timeout_s: float = Field(default=180.0, ge=5.0)
+    # How tool output is presented to the model: none | warn | spotlight (helix/agent/defense.py)
+    agent_injection_defense: Defense = Defense.NONE
 
     # Worker / job queue. Leases are kept alive by a heartbeat (every lease/3 seconds), so the
     # lease only needs to outlive one missed heartbeat, not the slowest possible LLM call.

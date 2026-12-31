@@ -13,6 +13,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 
+from helix.agent.defense import unmark
 from helix.agent.providers.base import (
     Conversation,
     LLMProvider,
@@ -81,7 +82,8 @@ class FakeConversation(Conversation):
     def add_tool_results(self, results: list[ToolResult]) -> None:
         for r in results:
             name, args = self.pending.pop(r.call_id, ("?", {}))
-            self.results.append((name, args, r.content, r.is_error))
+            # The keyword rules below expect plain text, whatever defense marked the output.
+            self.results.append((name, args, unmark(r.content), r.is_error))
 
     def add_user_message(self, text: str) -> None:
         # The fake always submits a diagnosis, so loop nudges never arrive here.
