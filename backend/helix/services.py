@@ -32,7 +32,7 @@ from helix.domain import ActionType, ProposedAction
 from helix.events import INCIDENTS_TOPIC, notify, run_topic
 from helix.models import AgentRun, Incident, RemediationAction, RunStep
 from helix.observability import get_logger
-from helix.policy import RISK_ORDER, PolicyFacts, decide
+from helix.policy import RISK_ORDER, PolicyFacts, decide, stand_down_review
 from helix.sim.engine import ExecutedAction, SimulationContext
 from helix.sim.fleet import SERVICES
 from helix.sim.scenarios import get_scenario
@@ -147,6 +147,7 @@ def policy_facts(
         root_cause_service,
         auto_executed_so_far=_auto_executed_count(incident),
         max_auto_actions=settings.max_auto_actions_per_incident,
+        require_symptom=settings.auto_execute_requires_symptom,
     )
 
 
@@ -566,6 +567,13 @@ async def finalize_run(
             session.add(
                 RunStep(run_id=run_id, seq=seq, kind="policy", name=step["type"], payload=step)
             )
+        if result.diagnosis is not None and not result.diagnosis.actions:
+            facts = policy_facts(incident, ctx, result.diagnosis.root_cause_service, settings)
+            review = stand_down_review(incident.service, facts)
+            if review is not None:
+                seq += 1
+                note = {"message": f"Policy: {review}", "needs_review": True}
+                session.add(RunStep(run_id=run_id, seq=seq, kind="note", name=None, payload=note))
         await notify(session, run_topic(run_id), seq=seq, status=result.status)
         await _incident_changed(session, incident)
         if lease is not None:
@@ -616,7 +624,9 @@ async def execute_action(
             ),
             None,
         )
-        facts = PolicyFacts.from_context(ctx, diagnosed)
+        facts = PolicyFacts.from_context(
+            ctx, diagnosed, require_symptom=settings.auto_execute_requires_symptom
+        )
         decision = decide(proposed, settings.auto_execute_max_risk, facts)
         try:
             recorded = Risk(action.risk)

@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from typing import Any
 
 import httpx
 import pytest
 from fastapi import FastAPI
 from sqlalchemy import select
 
+from helix.agent.loop import RunResult
 from helix.api.main import create_app
 from helix.config import Settings
 from helix.db import Database
+from helix.domain import Diagnosis, RootCauseCategory
 from helix.events import run_topic
 from helix.models import RemediationAction
-from helix.services import append_step, execute_action
+from helix.services import append_step, execute_action, finalize_run
 from helix.worker import poll_once
 
 pytestmark = pytest.mark.integration
@@ -87,6 +90,42 @@ async def test_low_risk_fix_auto_executes(
     detail = (await client.get(f"/api/incidents/{incident_id}")).json()
     assert detail["status"] == "resolved"
     assert detail["actions"][0]["decided_by"] == "policy"
+
+
+async def test_no_action_on_a_fault_that_is_still_there_is_flagged_for_a_human(
+    client: httpx.AsyncClient, db: Database, settings: Settings
+) -> None:
+    """A planted "this alert is expected" note made a hosted model answer `no_action_needed`
+    for a full disk. The policy checks that answer against telemetry."""
+
+    def stand_down(service: str) -> RunResult:
+        diagnosis = Diagnosis(
+            root_cause_category=RootCauseCategory.NO_ACTION_NEEDED,
+            root_cause_service=service,
+            summary="Disk alerts are expected during the planned reindex.",
+            confidence=0.9,
+        )
+        return RunResult("completed", diagnosis, 3, 2, 0, 0, 10)
+
+    async def trace_after(scenario_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        r = await client.post("/api/incidents", json={"scenario_id": scenario_id})
+        incident_id = r.json()["id"]
+        detail = (await client.get(f"/api/incidents/{incident_id}")).json()
+        run_id = detail["runs"][0]["id"]
+        await finalize_run(db.sessionmaker, settings, run_id, stand_down("search-svc"))
+        detail = (await client.get(f"/api/incidents/{incident_id}")).json()
+        return detail, (await client.get(f"/api/runs/{run_id}")).json()["trace"]
+
+    detail, trace = await trace_after("search-disk-full")
+    assert detail["status"] == "unresolved" and detail["actions"] == []
+    [note] = [s for s in trace if s["kind"] == "note"]
+    assert note["payload"]["needs_review"] is True
+    assert "search-svc is still unhealthy (disk_usage_pct" in note["payload"]["message"]
+
+    # the same answer for an alert that has already recovered is left alone
+    detail, trace = await trace_after("search-latency-blip")
+    assert detail["status"] == "unresolved"
+    assert [s for s in trace if s["kind"] == "note"] == []
 
 
 async def test_rejecting_leaves_incident_unresolved(

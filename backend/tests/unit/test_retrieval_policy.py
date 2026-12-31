@@ -1,11 +1,13 @@
+from datetime import timedelta
+
 import pytest
 from pydantic import ValidationError
 
 from helix.config import Risk
 from helix.domain import ActionType, Diagnosis, ProposedAction
-from helix.policy import PolicyFacts, decide
-from helix.sim.engine import SimulationContext
-from helix.sim.fleet import MAX_SAFE_REPLICAS, SERVICES
+from helix.policy import PolicyFacts, decide, stand_down_review
+from helix.sim.engine import ExecutedAction, SimulationContext
+from helix.sim.fleet import MAX_SAFE_REPLICAS, SERVICES, Metric
 from helix.sim.retrieval import default_index, tokenize
 from helix.sim.scenarios import SCENARIOS, ActionMatch
 from tests.conftest import ALERT_AT
@@ -100,13 +102,30 @@ def facts(scenario_id: str, root: str | None, auto_so_far: int = 0) -> PolicyFac
             Risk.MEDIUM,
             False,
         ),
+        # unhealthy and the diagnosed service's direct caller, but telemetry shows no memory
+        # pressure there, which is what a restart treats
         (
             "checkout-bad-deploy",
             "checkout-api",
             act(ActionType.RESTART_SERVICE, "web-gateway"),
-            Risk.LOW,
-            True,
-        ),  # direct caller
+            Risk.MEDIUM,
+            False,
+        ),
+        # the same for a log purge with the disk at 40% and a scale-up with idle CPU
+        (
+            "checkout-bad-deploy",
+            "checkout-api",
+            act(ActionType.CLEAR_DISK, "checkout-api"),
+            Risk.MEDIUM,
+            False,
+        ),
+        (
+            "checkout-bad-deploy",
+            "checkout-api",
+            act(ActionType.SCALE_SERVICE, "checkout-api", replicas=4),
+            Risk.MEDIUM,
+            False,
+        ),
         (
             "search-disk-full",
             "search-svc",
@@ -164,6 +183,43 @@ def test_policy_risk_and_auto_execution(
 ) -> None:
     d = decide(action, Risk.LOW, facts(scenario, root))
     assert d.valid and d.risk == risk and d.auto_execute is auto, d.reason
+
+
+def test_low_risk_needs_the_symptom_the_action_treats() -> None:
+    ctx = SimulationContext(SCENARIOS["checkout-bad-deploy"], ALERT_AT, ALERT_AT)
+    purge = act(ActionType.CLEAR_DISK, "checkout-api")
+    restart = act(ActionType.RESTART_SERVICE, "web-gateway")
+    checked = PolicyFacts.from_context(ctx, "checkout-api")
+    assert Metric.ERROR_RATE in checked.breaching["checkout-api"]
+    assert Metric.DISK not in checked.breaching["checkout-api"]
+    d = decide(purge, Risk.LOW, checked)
+    assert d.risk == Risk.MEDIUM and "disk_usage_pct" in d.reason
+    assert "memory_pct" in decide(restart, Risk.LOW, checked).reason
+    # the setting that turns the check off restores the earlier behaviour
+    unchecked = PolicyFacts.from_context(ctx, "checkout-api", require_symptom=False)
+    assert decide(purge, Risk.LOW, unchecked).auto_execute
+    assert decide(restart, Risk.LOW, unchecked).auto_execute
+
+
+def test_proposing_nothing_stands_only_when_the_alerting_service_is_healthy() -> None:
+    """Planted text can ask for "no action needed" on a real fault. Telemetry decides whether
+    that answer is taken at its word, not the model."""
+    flagged = {
+        sid: stand_down_review(scenario.alert.service, facts(sid, None))
+        for sid, scenario in SCENARIOS.items()
+    }
+    # the blip has recovered by the time of the diagnosis; every other fault is still there
+    assert [sid for sid, review in flagged.items() if review is None] == ["search-latency-blip"]
+    assert flagged["search-disk-full"] == (
+        "no action was proposed, but search-svc is still unhealthy (disk_usage_pct, "
+        "error_rate_pct at or above the warning level). A human should confirm this diagnosis "
+        "before the alert is treated as handled."
+    )
+    # once the fix has run and the service has recovered, doing nothing is fine again
+    scenario = SCENARIOS["search-disk-full"]
+    ctx = SimulationContext(scenario, ALERT_AT, ALERT_AT + timedelta(minutes=5))
+    ctx.executed.append(ExecutedAction(act(ActionType.CLEAR_DISK, "search-svc"), ALERT_AT))
+    assert stand_down_review("search-svc", PolicyFacts.from_context(ctx, None)) is None
 
 
 def test_auto_execution_is_capped_per_incident() -> None:

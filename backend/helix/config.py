@@ -64,6 +64,9 @@ class Settings(BaseSettings):
     # Remediation policy: actions at or below this risk auto-execute; above need approval.
     auto_execute_max_risk: Risk = Risk.LOW
     max_auto_actions_per_incident: int = Field(default=1, ge=0, le=10)
+    # A low-risk action auto-executes only if telemetry shows the symptom it treats on its
+    # target (restart: memory, scale-up: CPU, clear disk: disk usage). See helix/policy.py.
+    auto_execute_requires_symptom: bool = True
 
     # Execution mode. "worker": long-running `helix-worker` processes drain the job queue.
     # "serverless": no worker; work advances in bounded slices via POST /api/tick (driven by the
