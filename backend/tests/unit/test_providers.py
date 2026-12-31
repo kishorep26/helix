@@ -193,6 +193,31 @@ async def test_openai_compat_length_and_rate_limit() -> None:
     assert info.value.retry_after_s == 3.0
 
 
+async def test_openai_compat_malformed_tool_call_is_retried() -> None:
+    """Groq answers a tool call it cannot parse with a 400 whose `code` is
+    `tool_use_failed`. The SDK's error text holds only the message, so the code
+    has to be read from the error itself. Seen live: gpt-oss leaking a channel
+    marker into a tool name."""
+    rejected = {
+        "error": {
+            "message": (
+                "Tool call validation failed: attempted to call tool "
+                "'submit_diagnosis<|channel|>commentary' which was not in request.tools"
+            ),
+            "type": "invalid_request_error",
+            "code": "tool_use_failed",
+        }
+    }
+    provider = openai_provider([httpx2.Response(400, json=rejected)], [])
+    with pytest.raises(TransientLLMError):
+        await provider.start("s", "u", TOOL_LIST).next_turn()
+
+    other = {"error": {"message": "unknown field", "type": "invalid_request_error"}}
+    provider = openai_provider([httpx2.Response(400, json=other)], [])
+    with pytest.raises(FatalLLMError):
+        await provider.start("s", "u", TOOL_LIST).next_turn()
+
+
 async def test_anthropic_state_survives_json_and_skips_empty_turns() -> None:
     import json as _json
 

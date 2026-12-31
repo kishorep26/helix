@@ -234,6 +234,21 @@ async def test_tool_calls_run_concurrently(monkeypatch: Any) -> None:
     assert not any(r.is_error for r in conv.results[0])
 
 
+async def test_latency_counts_the_turn_that_submits_the_diagnosis() -> None:
+    import asyncio
+
+    class Slow(ScriptedConversation):
+        async def next_turn(self) -> LLMTurn:
+            await asyncio.sleep(0.05)
+            return await super().next_turn()
+
+    provider = ScriptedProvider([])
+    provider.conv = Slow([turn(("get_service_topology", {})), turn(("submit_diagnosis", GOOD))])
+    result = await run_agent(provider, ctx(), "alert", MemoryRecorder(), CFG)
+    assert result.status == "completed"
+    assert result.latency_ms >= 100  # both turns, not only the first
+
+
 async def test_wall_clock_cap() -> None:
     cfg = AgentConfig(max_run_s=0.0001, retry_base_delay_s=0)
     probe = turn(("get_service_topology", {}))

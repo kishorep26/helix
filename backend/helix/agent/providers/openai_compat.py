@@ -68,9 +68,11 @@ class OpenAICompatConversation(Conversation):
         except _TRANSIENT as exc:
             raise TransientLLMError(f"{type(exc).__name__}: {exc}", retry_after_from(exc)) from exc
         except openai.BadRequestError as exc:
-            # Some OpenAI-compatible hosts reject malformed tool calls with a 400
-            # ("tool_use_failed"); the model can usually recover on a retry.
-            if "tool_use_failed" in str(exc):
+            # Some OpenAI-compatible hosts reject a tool call the model wrote badly
+            # with a 400 whose code is "tool_use_failed"; a retry usually gets a
+            # well-formed one. The SDK's error text holds only the message, so
+            # the code is read from the error.
+            if exc.code == "tool_use_failed" or "tool_use_failed" in str(exc):
                 raise TransientLLMError(f"BadRequestError: {exc}") from exc
             raise FatalLLMError(f"BadRequestError: {exc}") from exc
         except openai.APIStatusError as exc:

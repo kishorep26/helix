@@ -260,6 +260,13 @@ class AgentSession:
 
     async def step(self) -> RunResult | None:
         """Advance by one LLM turn. Returns the final result, or None if the run continues."""
+        result = await self._step()
+        if result is not None:
+            # The turn that ends the run adds its time after the result is built.
+            result.latency_ms = self.c.active_ms
+        return result
+
+    async def _step(self) -> RunResult | None:
         c, cfg = self.c, self.cfg
         if c.steps >= cfg.max_steps:
             return await self._stop(
