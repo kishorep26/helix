@@ -19,7 +19,7 @@ from helix.domain import Diagnosis
 from helix.observability import get_logger
 from helix.sim.engine import SimulationContext
 from helix.sim.fleet import SERVICES, Metric
-from helix.sim.retrieval import default_index
+from helix.sim.retrieval import BM25Index, default_index
 
 SUBMIT_DIAGNOSIS = "submit_diagnosis"
 log = get_logger("helix.tools")
@@ -141,8 +141,11 @@ def _flags(ctx: SimulationContext, args: FlagsInput) -> Any:
     return {"flags": ctx.feature_flags(args.service)}
 
 
-def _runbooks(_: SimulationContext, args: RunbookInput) -> Any:
-    hits = default_index().search(args.query, args.k)
+def _runbooks(ctx: SimulationContext, args: RunbookInput) -> Any:
+    index = default_index()
+    if ctx.extra_runbooks:
+        index = BM25Index([*index.chunks, *ctx.extra_runbooks])
+    hits = index.search(args.query, args.k)
     return {
         "results": [
             {

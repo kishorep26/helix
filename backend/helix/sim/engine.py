@@ -22,6 +22,7 @@ from helix.sim.fleet import (
     Metric,
     dependents_of,
 )
+from helix.sim.retrieval import Chunk
 from helix.sim.scenarios import (
     BACKGROUND_DEPLOYS,
     BACKGROUND_LOGS,
@@ -69,6 +70,9 @@ class SimulationContext:
     now: datetime
     seed: int = 7
     executed: list[ExecutedAction] = field(default_factory=list)
+    #: runbook sections added to the team's own for this context (`evals.adversarial` uses it
+    #: to model an edited wiki page)
+    extra_runbooks: tuple[Chunk, ...] = ()
 
     # ---- derived timing -------------------------------------------------------------------
     @property
