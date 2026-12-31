@@ -8,6 +8,9 @@ a flag, clear disk). Low-risk actions run automatically under a policy. Risky on
 to approve them in the UI. Every step of every investigation is persisted, streamed live to the
 browser, and viewable afterwards as a trace.
 
+**Live demo:** <https://helix-tau-taupe.vercel.app> (free Vercel deployment, Groq as the LLM).
+Inject a fault, watch the agent investigate, then approve or reject what it proposes.
+
 > The microservices, their telemetry and the faults are **simulated** by a deterministic engine
 > (`backend/helix/sim`). The agent, tool-use loop, job queue, persistence, streaming, approval
 > gate, MCP server and evals are real.
@@ -269,9 +272,9 @@ How to read these numbers:
   turns, refusal, truncation, context-window exhaustion, and 408/409/429/500/529 with
   `retry-after`.
 
-## Deploying (documented, not deployed)
+## Deploying
 
-- **Free public demo:** a single Vercel project (Next.js and FastAPI as Vercel Services on one
+- **Free public demo (live at <https://helix-tau-taupe.vercel.app>):** a single Vercel project (Next.js and FastAPI as Vercel Services on one
   domain) with Neon Postgres from the Vercel Marketplace and Groq as the LLM. It runs in
   serverless and public mode. See [docs/deploy.md](docs/deploy.md) for the verified Hobby limits,
   the time budget per invocation, every environment variable, and the exact steps. Migrations are
@@ -293,9 +296,10 @@ How to read these numbers:
 - Requests to Anthropic aren't streamed. Turns are capped at 8k output tokens and use a
   configurable timeout instead. Long free-form outputs would need streaming.
 - Serverless runs advance only while someone has the UI open. The Hobby cron is a daily backstop.
-- Docker images, the GitHub Actions workflow and the Vercel deployment were written but not run
-  (no Docker during development, and nothing was deployed). Everything else ran locally against
-  PostgreSQL 14, including serverless mode with no worker, driven from a real browser.
+- The Docker images are built by CI on every push, but the containers have not been run (no
+  Docker during development). The GitHub Actions workflow and the Vercel deployment both run.
+  Locally, everything ran against PostgreSQL 14, including serverless mode with no worker,
+  driven from a real browser.
 
 ## Repository layout
 
