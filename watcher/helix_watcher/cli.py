@@ -25,7 +25,7 @@ exit codes:
   0  every site works
   1  a site is failing (0 with --exit-zero)
   2  helix.yml, the command line or the GitHub settings are wrong
-  3  a site could not be checked because it turned Helix away (0 with --exit-zero), or Helix
+  3  a site turned Helix away or could not be read (0 with --exit-zero), or Helix itself
      could not do its job: no network, an error of its own, or an incident that could not be
      read or recorded
 """

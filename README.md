@@ -25,10 +25,11 @@ from outside, and shows the evidence. It is a GitHub Action: no server, no datab
 account and no secrets. The code is in [`watcher/`](watcher) and works on real sites. It shares
 nothing with the simulated demo described in the rest of this README.
 
-On every run it asks each of your sites for a page. If one fails three times in a row, it opens
-**one GitHub issue** with the likely cause, the evidence and a next step. While the site stays
-broken it keeps that issue up to date. When the site works again it comments how long the outage
-lasted and closes the issue. GitHub's own notifications bring this to your phone.
+On every run it asks each of your sites for a page. When a page keeps failing, it opens **one
+GitHub issue** for that site with the likely cause, the evidence and a next step. While the site
+stays broken it keeps that issue up to date, and comments only when the cause changes. When the
+site works again it closes the issue and comments how long the outage lasted. GitHub's own
+notifications bring this to your phone.
 
 ### Set it up in five minutes
 
@@ -47,7 +48,9 @@ lasted and closes the issue. GitHub's own notifications bring this to your phone
 3. Push both files, open the repository's **Actions** tab, choose **Helix** and press
    **Run workflow**. The run's page shows a table with the result of each check.
 
-To try it on your own computer first (Python 3.12 or newer; nothing is posted):
+To see on GitHub what would be posted without posting it, give the action the input
+`dry-run: true`. To try Helix on your own computer first, run this in a copy of this repository
+(Python 3.12 or newer):
 
 ```bash
 pip install ./watcher
@@ -74,8 +77,34 @@ What it cannot tell you:
 - **That a page is right** just because it answers 200. Add `expect_text` or `expect_json`.
 - **Anything between two runs.** Outage times are accurate to one pause between runs.
 
-It avoids false alarms: a failure must repeat within the run, and if the runner's own network is
-down or a firewall blocks Helix, the run fails with "could not check" and no issue is opened.
+### When it opens and closes an issue
+
+- **A failure must repeat.** A failing page is asked three times in the same run, with pauses of
+  10 and 20 seconds, or 30 and 60 seconds on Render, where a free app needs time to wake. If a
+  later try works, no issue is opened.
+- **An issue closes** when every page of the site works twice in a row in the same run.
+- **"Could not check" is not an outage.** It opens no issue, and an open one stays as it is. This
+  happens when a firewall or a rate limit turns Helix away, when the site only has an IPv6
+  address, which GitHub's runners cannot reach, and when the runner's own network is down. It
+  also happens when the text or JSON you expect was not found and Helix could not read the whole
+  page: it reads the first 1 MB, and cannot unpack Brotli or Zstandard, which it never asks for.
+- **If you close an issue while the site is still down,** the next run opens a new one. To stop
+  watching a site, remove it from `helix.yml`, then close its issue.
+
+`helix check` ends with one of these exit codes. The action uses `--exit-zero`, so that GitHub
+reports a failed run only when Helix itself needs attention:
+
+| What happened | `helix check` | with `--exit-zero` |
+|---|---|---|
+| Every site works | 0 | 0 |
+| A site is failing | 1 | 0, and the issue tells you |
+| A site could not be checked because it turned Helix away or could not be read | 3 | 0, with a warning on the run's page |
+| Helix could not do its job: no network, an error of its own, or an issue it could not read or write | 3 | 3 |
+| `helix.yml`, the command line or the GitHub settings are wrong | 2 | 2 |
+
+If more than one applies, the run ends with 3 rather than 1. One `helix.yml` can hold up to 50
+checks.
+
 Passwords, tokens, cookies and email addresses are removed before anything is posted. That is a
 safety net and not a guarantee, so use a private repository if your error pages show private data.
 
@@ -83,13 +112,14 @@ safety net and not a guarantee, so use a private repository if your error pages 
 
 The example runs every 30 minutes. Before you change that:
 
-- GitHub Actions is free for public repositories. Private ones have a monthly allowance, and
-  every run counts as at least one minute.
-- A check that reaches a free Neon database wakes it. Every 30 minutes uses about 30 of its 100
-  free hours a month. Every 5 minutes can use them all.
+- GitHub's standard runners are free for public repositories. Private ones have a monthly
+  allowance, and every run counts as at least one minute.
+- A check that reaches a free Neon database wakes it for at least 5 minutes. By our arithmetic, a
+  check every 30 minutes uses about 30 of the 100 compute hours that a free project has each
+  month. A check every 5 minutes can use them all.
 - A free Render app that is checked more often than every 15 minutes never sleeps.
-- GitHub can start scheduled runs late, and turns them off in public repositories after 60 days
-  without a commit.
+- GitHub can start scheduled runs late, and turns them off in a public repository that had no
+  activity for 60 days.
 
 ## What it demonstrates
 

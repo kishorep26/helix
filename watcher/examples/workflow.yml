@@ -18,9 +18,9 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 20 # a run with 50 slow sites stays well below this
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: kishorep26/helix@v1
+      - uses: kishorep26/helix@v2
