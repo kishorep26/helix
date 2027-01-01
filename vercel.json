@@ -9,7 +9,11 @@
       "root": "backend/",
       "framework": "fastapi",
       "entrypoint": "helix.api.asgi:app",
-      "maxDuration": 180
+      "functions": {
+        "helix/api/asgi.py": {
+          "maxDuration": 180
+        }
+      }
     }
   },
   "rewrites": [
