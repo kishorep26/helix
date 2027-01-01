@@ -1,0 +1,11 @@
+{
+  "how": "reported",
+  "source": "header as reported in https://github.com/bex-co/bex/commit/4bf47c1206accf3481c9172d913641759153aeb7; never seen live",
+  "url": "https://example.onrender.com/",
+  "status": 503,
+  "headers": {
+    "x-render-routing": "suspend-by-user",
+    "server": "cloudflare"
+  },
+  "body": "Service Suspended\n"
+}

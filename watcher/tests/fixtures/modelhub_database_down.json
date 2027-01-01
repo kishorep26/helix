@@ -1,0 +1,15 @@
+{
+  "how": "from_source",
+  "source": "not recorded: the healthy response with the values the app's source code uses when this part is down",
+  "url": "https://modelhub-api-pi.vercel.app/readyz",
+  "status": 200,
+  "headers": {
+    "cache-control": "public, max-age=0, must-revalidate",
+    "content-type": "application/json",
+    "date": "Thu, 31 Dec 2026 23:42:01 GMT",
+    "server": "Vercel",
+    "x-vercel-id": "sfo1::00000-0000000000000-000000000000",
+    "x-vercel-cache": "MISS"
+  },
+  "body": "{\"startup_complete\":true,\"database\":false,\"database_error\":\"OperationalError\",\"models_loaded\":[],\"status\":\"degraded\"}"
+}

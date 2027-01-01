@@ -1,0 +1,10 @@
+{
+  "how": "documented",
+  "source": "status from https://supabase.com/docs/guides/troubleshooting/http-status-codes; body not documented; never seen live",
+  "url": "https://example.supabase.co/rest/v1/",
+  "status": 540,
+  "headers": {
+    "server": "cloudflare"
+  },
+  "body": ""
+}

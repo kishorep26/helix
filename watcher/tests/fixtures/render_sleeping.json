@@ -1,0 +1,11 @@
+{
+  "how": "reported",
+  "source": "header as reported by users of Render; never seen live",
+  "url": "https://example.onrender.com/",
+  "status": 503,
+  "headers": {
+    "x-render-routing": "dynamic-hibernate-error-503",
+    "server": "cloudflare"
+  },
+  "body": ""
+}

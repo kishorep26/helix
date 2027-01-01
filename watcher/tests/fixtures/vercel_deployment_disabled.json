@@ -1,0 +1,15 @@
+{
+  "how": "documented",
+  "source": "status and code from https://vercel.com/docs/errors/deployment_disabled, put in the recorded shape of vercel_page_missing; the sentence is a stand-in; never seen live",
+  "url": "https://helix-probe.vercel.app/",
+  "status": 402,
+  "headers": {
+    "cache-control": "public, max-age=0, must-revalidate",
+    "content-type": "text/plain; charset=utf-8",
+    "date": "Thu, 31 Dec 2026 23:42:01 GMT",
+    "server": "Vercel",
+    "x-vercel-id": "sfo1::00000-0000000000000-000000000000",
+    "x-vercel-error": "DEPLOYMENT_DISABLED"
+  },
+  "body": "Payment required\n\nDEPLOYMENT_DISABLED\n\nsfo1::00000-0000000000000-000000000000\n"
+}

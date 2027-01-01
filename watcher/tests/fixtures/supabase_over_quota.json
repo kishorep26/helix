@@ -1,0 +1,11 @@
+{
+  "how": "documented",
+  "source": "status and code prefix from https://supabase.com/docs/guides/troubleshooting/http-status-codes; never seen live",
+  "url": "https://example.supabase.co/rest/v1/",
+  "status": 402,
+  "headers": {
+    "server": "cloudflare",
+    "content-type": "application/json"
+  },
+  "body": "{\"code\":\"exceeded_egress_quota\"}"
+}

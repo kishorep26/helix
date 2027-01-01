@@ -1,0 +1,15 @@
+{
+  "how": "reported",
+  "source": "wording as quoted in https://community.vercel.com/t/pro-plan-exceeding-quota-and-isnt-allowing-overages/7875; never seen live",
+  "url": "https://app.example/api",
+  "status": 500,
+  "headers": {
+    "cache-control": "public, max-age=0, must-revalidate",
+    "content-type": "application/json",
+    "date": "Thu, 31 Dec 2026 23:42:01 GMT",
+    "server": "Vercel",
+    "x-vercel-id": "sfo1::00000-0000000000000-000000000000",
+    "x-vercel-cache": "MISS"
+  },
+  "body": "{\"error\":\"Your project has exceeded the compute time quota. Upgrade your plan to increase limits.\"}"
+}

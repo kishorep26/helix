@@ -1,0 +1,13 @@
+{
+  "how": "recorded",
+  "source": "GET on 2026-12-31; ids of the request replaced",
+  "url": "https://helix-watch-no-such-svc-zz91x.onrender.com/",
+  "status": 404,
+  "headers": {
+    "content-type": "text/plain; charset=utf-8",
+    "x-render-routing": "no-server",
+    "cf-cache-status": "DYNAMIC",
+    "server": "cloudflare"
+  },
+  "body": "Not Found\n"
+}
