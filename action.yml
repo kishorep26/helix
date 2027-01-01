@@ -9,7 +9,7 @@ inputs:
     description: The file that lists your sites
     default: helix.yml
   dry-run:
-    description: Set to "true" to show what would be posted without posting it
+    description: Use "true" to show what would be posted without posting it. Only true and false work
     default: "false"
   github-token:
     description: Used only to read and write issues in this repository
@@ -36,7 +36,14 @@ runs:
         HELIX_DRY_RUN: ${{ inputs.dry-run }}
       run: |
         options=(--config "$HELIX_CONFIG" --exit-zero)
-        if [ "$HELIX_DRY_RUN" = "true" ]; then options+=(--dry-run); fi
+        case "$HELIX_DRY_RUN" in
+          [Tt][Rr][Uu][Ee]) options+=(--dry-run) ;;
+          [Ff][Aa][Ll][Ss][Ee]) ;;
+          *)
+            echo '::error::The input "dry-run" must be true or false. Nothing was checked or posted.'
+            exit 2
+            ;;
+        esac
         # -P keeps Python from importing files that happen to lie in the watched repository.
         PYTHONPATH="$RUNNER_TEMP/helix:$GITHUB_ACTION_PATH/watcher" \
           python -P -m helix_watcher check "${options[@]}"
