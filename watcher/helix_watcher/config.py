@@ -311,8 +311,8 @@ class _Reader:
     def _timeout(self, value: object, host: Host, where: str) -> float:
         if value is None:
             return DEFAULT_TIMEOUT_SECONDS[host]
-        # `0 < nan` is false, so not-a-number is refused too.
-        if type(value) in (int, float) and 0 < value <= MAX_TIMEOUT_SECONDS:  # type: ignore[operator]
+        # `1 <= nan` is false, so not-a-number is refused too.
+        if type(value) in (int, float) and 1 <= value <= MAX_TIMEOUT_SECONDS:  # type: ignore[operator]
             return float(value)  # type: ignore[arg-type]
         self._problem(
             f"{where} timeout",
