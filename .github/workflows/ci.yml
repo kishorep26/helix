@@ -66,6 +66,7 @@ jobs:
       - run: npm run build
         env:
           NEXT_TELEMETRY_DISABLED: "1"
+      - run: npm run size
       - run: npm audit --audit-level=low
 
   watcher:
