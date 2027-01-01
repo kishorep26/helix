@@ -55,6 +55,8 @@ class CheckResult:
     failure: Observation | None = None
     #: Why the check could not be done, or something worth knowing about a passing one.
     note: str | None = None
+    #: The check was not done because of trouble on the watcher's side, not the site's.
+    watcher_failed: bool = False
 
     @property
     def last(self) -> Observation | None:
@@ -129,7 +131,7 @@ def check_sites(
             )
         except Exception as exc:  # one site's trouble must not stop the others
             note = f"the watcher itself failed on this check ({type(exc).__name__})"
-            return CheckResult(check, Status.NOT_CHECKED, note=note)
+            return CheckResult(check, Status.NOT_CHECKED, note=note, watcher_failed=True)
 
     with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, max(1, len(jobs)))) as pool:
         results = list(pool.map(run, jobs))
@@ -171,7 +173,7 @@ def run_check(
     good_needed = 2 if had_incident else 1
     tries: list[Observation] = []
     trusted_failures: list[Observation] = []
-    excuse = "the runner's own network was not working, so this says nothing about the site"
+    turned_away: str | None = None
     good_in_a_row = 0
     for number in range(len(pauses) + 1):
         if number:
@@ -191,7 +193,7 @@ def run_check(
             note = f"a firewall stopped the watcher, so it cannot see the site ({challenge})"
             return CheckResult(check, Status.NOT_CHECKED, tuple(tries), note=note)
         if reason := _about_the_watcher(seen, host):
-            excuse = reason
+            turned_away = reason
         elif (seen.got_response and seen.error is None) or control.network_works():
             trusted_failures.append(seen)
 
@@ -199,7 +201,13 @@ def run_check(
     mixed = any(seen.ok for seen in tries)
     if len(trusted_failures) < (1 if mixed else FAILURES_NEEDED):
         return CheckResult(
-            check, Status.NOT_CHECKED, tuple(tries), len(trusted_failures), note=excuse
+            check,
+            Status.NOT_CHECKED,
+            tuple(tries),
+            len(trusted_failures),
+            note=turned_away
+            or "the runner's own network was not working, so this says nothing about the site",
+            watcher_failed=turned_away is None,
         )
     return CheckResult(
         check,

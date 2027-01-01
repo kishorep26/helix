@@ -23,9 +23,11 @@ EXIT_NOT_DONE = 3
 _EXIT_CODES = """\
 exit codes:
   0  every site works
-  1  at least one site is failing (0 with --exit-zero)
-  2  helix.yml or the command line is wrong
-  3  a site could not be checked, or an incident could not be recorded
+  1  a site is failing (0 with --exit-zero)
+  2  helix.yml, the command line or the GitHub settings are wrong
+  3  a site could not be checked because it turned Helix away (0 with --exit-zero), or Helix
+     could not do its job: no network, an error of its own, or an incident that could not be
+     read or recorded
 """
 
 
@@ -71,7 +73,9 @@ def _parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="show what would be posted, and post nothing"
     )
     check.add_argument(
-        "--exit-zero", action="store_true", help="exit with 0 also when a site is failing"
+        "--exit-zero",
+        action="store_true",
+        help="exit with 0 unless Helix itself could not do its job; for scheduled runs",
     )
     commands.add_parser("validate", parents=[file_option], help="only check the settings file")
     return parser
@@ -94,13 +98,13 @@ def _tracker(*, dry_run: bool) -> Tracker:
 
 
 def _check(config: Config, tracker: Tracker, *, exit_zero: bool) -> int:
-    all_done = True
+    helix_failed = False
     incidents: list[Incident] | None = None
     try:
         incidents = tracker.open_incidents()
     except TrackerError as exc:
         # Still worth checking: the table below is then the only place an outage shows up.
-        all_done = False
+        helix_failed = True
         _warn(f"open incidents could not be read, so none will be changed: {exc}")
 
     results = check_sites(config, {i.memory.site for i in incidents or ()})
@@ -108,18 +112,18 @@ def _check(config: Config, tracker: Tracker, *, exit_zero: bool) -> int:
     print(report.text_table(rows))
     actions = []
     for result in results:
-        if result.status is Status.NOT_CHECKED:
-            all_done = False
+        for check in result.checks:
+            if check.status is Status.NOT_CHECKED:
+                helix_failed = helix_failed or check.watcher_failed
+                _warn(f"{result.site.name}, {check.check.name}: could not check: {check.note}")
         if incidents is None:
             continue
         try:
             action = record(result, incidents, tracker, datetime.now(UTC))
-        except TrackerError as exc:
-            all_done = False
-            _warn(f"{result.site.name}: the incident could not be recorded: {exc}")
         except Exception as exc:  # one site's trouble must not stop the others
-            all_done = False
-            reason = f"the watcher itself failed ({type(exc).__name__})"
+            helix_failed = True
+            ours = isinstance(exc, TrackerError)
+            reason = exc if ours else f"the watcher itself failed ({type(exc).__name__})"
             _warn(f"{result.site.name}: the incident could not be recorded: {reason}")
         else:
             if action:
@@ -134,15 +138,17 @@ def _check(config: Config, tracker: Tracker, *, exit_zero: bool) -> int:
     for action in actions:
         print(report.one_line(action))
     _write_summary(report.markdown_table(rows))
-    return _exit_code(results, all_done=all_done, exit_zero=exit_zero)
+    return _exit_code(results, helix_failed=helix_failed, exit_zero=exit_zero)
 
 
-def _exit_code(results: list[SiteResult], *, all_done: bool, exit_zero: bool) -> int:
-    if not all_done:
+def _exit_code(results: list[SiteResult], *, helix_failed: bool, exit_zero: bool) -> int:
+    if helix_failed:
         return EXIT_NOT_DONE
-    if any(r.status is Status.FAILING for r in results) and not exit_zero:
-        return EXIT_FAILING
-    return EXIT_OK
+    if exit_zero:
+        return EXIT_OK
+    if any(c.status is Status.NOT_CHECKED for r in results for c in r.checks):
+        return EXIT_NOT_DONE
+    return EXIT_FAILING if any(r.failing for r in results) else EXIT_OK
 
 
 def _show_indented(text: str) -> None:
@@ -152,8 +158,13 @@ def _show_indented(text: str) -> None:
 
 
 def _warn(message: str) -> None:
-    in_actions = os.environ.get("GITHUB_ACTIONS") == "true"
-    print(("::warning::" if in_actions else "warning: ") + report.one_line(message))
+    """Shown on the run's page too, when this runs inside GitHub Actions."""
+    line = report.one_line(message)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        # Actions reads %0A in the text of a command as a line break.
+        print("::warning::" + line.replace("%", "%25"))
+    else:
+        print(f"warning: {line}")
 
 
 def _write_summary(markdown: str) -> None:
