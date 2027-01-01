@@ -465,3 +465,18 @@ def test_the_error_of_the_address_that_could_be_reached_is_reported(
     seen = ask(80, "/")
     assert seen.error is not None
     assert seen.error.kind is ErrorKind.TIMEOUT
+
+
+def test_every_step_has_its_own_time_and_they_add_up(port: int) -> None:
+    good = ask(port, "/moved")
+    assert set(good.timings) == set(Step)
+    assert sum(good.timings.values()) == pytest.approx(good.seconds)
+    assert min(good.timings[s] for s in Step if s is not Step.TLS) > 0
+    assert good.timings[Step.TLS] == 0  # plain http
+
+
+@pytest.mark.parametrize(("path", "slow"), [("/silent", Step.RESPONSE), ("/drip", Step.BODY)])
+def test_the_time_lands_on_the_step_that_took_it(port: int, path: str, slow: Step) -> None:
+    seen = ask(port, path, timeout=0.4)
+    assert seen.timings[slow] > 0.35
+    assert sum(seen.timings.values()) == pytest.approx(seen.seconds)

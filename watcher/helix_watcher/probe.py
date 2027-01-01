@@ -100,6 +100,8 @@ class Observation:
     mismatches: tuple[str, ...] = ()
     #: Why the content could not be compared, when nothing else was wrong.
     unsure: str | None = None
+    #: How long each step took, over all redirects. Adds up to `seconds`.
+    timings: Mapping[Step, float] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -131,6 +133,15 @@ class _Facts:
     expires: datetime | None = None
     #: Kept for the redirects of one probe. Some sites send everyone round until a cookie is back.
     cookies: CookieJar = field(default_factory=CookieJar)
+    spent: dict[Step, float] = field(default_factory=lambda: dict.fromkeys(Step, 0.0))
+    _since: float = field(default_factory=time.monotonic)
+
+    def enter(self, step: Step) -> None:
+        """Go on to a step. The time since the last call belongs to the step that ends here."""
+        now = time.monotonic()
+        self.spent[self.step] += now - self._since
+        self._since = now
+        self.step = step
 
 
 class _ProbeFailed(Exception):
@@ -154,7 +165,6 @@ class _Deadline:
 def probe(check: Check) -> Observation:
     """Run a check once. Network trouble is a result, never an exception."""
     started_at = datetime.now(UTC)
-    start = time.monotonic()
     facts = _Facts(url=check.url)
     error: ProbeError | None = None
     try:
@@ -166,7 +176,7 @@ def probe(check: Check) -> Observation:
         if facts.step is Step.BODY:
             message = f"the response was not complete within {check.timeout:g} s"
         error = ProbeError(ErrorKind.TIMEOUT, facts.step, message)
-    seconds = time.monotonic() - start
+    facts.enter(facts.step)
     text, doubt = _read_text(facts.body, facts.headers)
     mismatches: list[str] = []
     unsure = None
@@ -181,7 +191,7 @@ def probe(check: Check) -> Observation:
         url=redact_url(check.url),
         method=check.method,
         started_at=started_at,
-        seconds=seconds,
+        seconds=sum(facts.spent.values()),
         final_url=redact_url(facts.url),
         status=facts.status,
         headers=keep_headers(facts.headers),
@@ -193,6 +203,7 @@ def probe(check: Check) -> Observation:
         error=error,
         mismatches=tuple(redact(m) for m in mismatches),
         unsure=unsure,
+        timings=facts.spent,
     )
 
 
@@ -324,19 +335,19 @@ def _request(
     facts.status, facts.headers, facts.body = None, {}, b""
     facts.tls_version, facts.issuer, facts.expires = None, None, None
 
-    facts.step = Step.DNS
+    facts.enter(Step.DNS)
     facts.addresses = _resolve(host, port, deadline)
     if public_only and not all(ipaddress.ip_address(a).is_global for a in facts.addresses):
         # A hijacked site must not be able to point the watcher at the runner's own network.
         raise _ProbeFailed(ErrorKind.REDIRECT, "redirected to a private network address")
 
-    facts.step = Step.CONNECT
+    facts.enter(Step.CONNECT)
     sock = _connect(facts.addresses, port, deadline)
     try:
         if parts.scheme == "https":
-            facts.step = Step.TLS
+            facts.enter(Step.TLS)
             sock = _secure(sock, host, facts, deadline)
-        facts.step = Step.RESPONSE
+        facts.enter(Step.RESPONSE)
         _exchange(sock, facts, method, body, body_type, deadline)
     finally:
         sock.close()
@@ -474,7 +485,7 @@ def _exchange(
         facts.status = response.status
         for name, value in response.getheaders():
             facts.headers.setdefault(name.lower(), value)
-        facts.step = Step.BODY
+        facts.enter(Step.BODY)
         facts.body = response.read(MAX_BODY_BYTES)
         ended_early = bool(response.length) and len(facts.body) < MAX_BODY_BYTES
     except TimeoutError:
