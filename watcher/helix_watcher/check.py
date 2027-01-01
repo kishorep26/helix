@@ -89,8 +89,13 @@ class SiteResult:
 class Control:
     """Answers "does the runner itself have a working network right now?"."""
 
-    def __init__(self, urls: tuple[str, ...], ask: Probe = probe) -> None:
-        self._checks = [Check("control", url, CONTROL_TIMEOUT_SECONDS) for url in urls]
+    def __init__(
+        self, urls: tuple[str, ...], ask: Probe = probe, *, allow_private: bool = False
+    ) -> None:
+        self._checks = [
+            Check("control", url, CONTROL_TIMEOUT_SECONDS, allow_private=allow_private)
+            for url in urls
+        ]
         self._ask = ask
         self._lock = threading.Lock()
         self._answer: tuple[float, bool] | None = None
@@ -113,8 +118,10 @@ def check_sites(
     sleep: Sleep = time.sleep,
 ) -> list[SiteResult]:
     """Check all sites side by side. `open_sites` are the names of sites with an open incident."""
-    control = control or Control(config.control_urls)
     jobs = [(site, check) for site in config.sites for check in site.checks]
+    # A runner that looks after private sites may have only private addresses to compare with.
+    private = any(check.allow_private for _, check in jobs)
+    control = control or Control(config.control_urls, allow_private=private)
 
     def run(job: tuple[Site, Check]) -> CheckResult:
         site, check = job
@@ -189,6 +196,14 @@ def run_check(
                 return CheckResult(check, Status.OK, tuple(tries), len(trusted_failures), note=note)
             continue
         good_in_a_row = 0
+        if seen.error is not None and seen.error.kind is ErrorKind.NOT_ALLOWED:
+            return CheckResult(
+                check,
+                Status.NOT_CHECKED,
+                tuple(tries),
+                note=seen.error.message,
+                watcher_failed=True,
+            )
         note = seen.unsure
         if challenge := bot_challenge(seen):
             note = f"a firewall stopped the watcher, so it cannot see the site ({challenge})"

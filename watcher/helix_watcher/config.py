@@ -10,7 +10,7 @@ import difflib
 import json
 import re
 from collections.abc import Hashable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -68,6 +68,8 @@ class Check:
     expect_json: Mapping[str, JsonScalar] = field(default_factory=dict)
     body: bytes | None = None
     body_type: str | None = None
+    #: The owner of the settings file wants this host checked although it is not public.
+    allow_private: bool = False
 
 
 @dataclass(frozen=True)
@@ -167,12 +169,16 @@ class _Reader:
         name = self._name(raw.get("name"), where)
         if name:
             where = f"{where} ({name})"
-        self._known_keys(raw, {"name", "host", "repo", "checks"}, where)
+        self._known_keys(raw, {"name", "host", "repo", "allow_private", "checks"}, where)
         repo = self._repo(raw.get("repo"), where)
         raw_checks = self._list(raw.get("checks"), f"{where} checks", "check")
         host = self._host(raw.get("host"), raw_checks, where)
+        private = raw.get("allow_private", False)
+        if not isinstance(private, bool):
+            self._problem(f"{where} allow_private", "must be true or false, without quotes")
+            private = False
         checks = [
-            check
+            replace(check, allow_private=private)
             for index, raw_check in enumerate(raw_checks)
             if (check := self._check(raw_check, host, f"{where} checks[{index + 1}]")) is not None
         ]

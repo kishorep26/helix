@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import errno
 import http.client
-import ipaddress
 import json
 import re
 import socket
@@ -27,7 +26,7 @@ from http.cookiejar import CookieJar
 from urllib.parse import quote, urljoin, urlsplit
 from urllib.request import Request
 
-from helix_watcher import __version__
+from helix_watcher import __version__, guard
 from helix_watcher.config import Check, JsonScalar
 from helix_watcher.redact import keep_headers, redact, redact_url
 
@@ -58,6 +57,8 @@ class ErrorKind(StrEnum):
     TIMEOUT = "timeout"
     REDIRECT = "redirect"
     BAD_RESPONSE = "bad_response"
+    #: Helix refused to open the address. This says nothing about the site.
+    NOT_ALLOWED = "not_allowed"
 
 
 class Step(StrEnum):
@@ -123,6 +124,7 @@ class _Facts:
     """Filled in as the probe advances, so a failure keeps what was learned before it."""
 
     url: str
+    redirected: bool = False
     step: Step = Step.DNS
     status: int | None = None
     headers: dict[str, str] = field(default_factory=dict)
@@ -294,15 +296,16 @@ def _follow(check: Check, facts: _Facts, deadline: _Deadline) -> None:
     method, body = check.method, check.body
     first_host = urlsplit(check.url).hostname
     for _ in range(MAX_REDIRECTS + 1):
-        other_host = urlsplit(facts.url).hostname != first_host
-        _request(facts, method, body, check.body_type, deadline, public_only=other_host)
+        # The setting covers the host that the settings file names, not where it redirects to.
+        private_ok = check.allow_private and urlsplit(facts.url).hostname == first_host
+        _request(facts, method, body, check.body_type, deadline, private_ok=private_ok)
         target = facts.headers.get("location")
         if facts.status not in _REDIRECTS or facts.status in check.expect_status or not target:
             return
         # Browsers accept an address with spaces or plain UTF-8 in it, so visitors get there.
         target = quote(target.encode("latin-1", "replace"), safe=string.punctuation)
-        next_url = urljoin(facts.url, target)
         try:
+            next_url = urljoin(facts.url, target)
             parts = urlsplit(next_url)
             usable = parts.scheme in ("http", "https") and parts.hostname and parts.port != 0
         except ValueError:
@@ -317,6 +320,7 @@ def _follow(check: Check, facts: _Facts, deadline: _Deadline) -> None:
                 "redirected to another host; the request body was not sent there",
             )
         facts.url = next_url
+        facts.redirected = True
     raise _ProbeFailed(ErrorKind.REDIRECT, f"more than {MAX_REDIRECTS} redirects")
 
 
@@ -327,7 +331,7 @@ def _request(
     body_type: str | None,
     deadline: _Deadline,
     *,
-    public_only: bool,
+    private_ok: bool,
 ) -> None:
     parts = urlsplit(facts.url)
     host = parts.hostname or ""
@@ -337,9 +341,16 @@ def _request(
 
     facts.enter(Step.DNS)
     facts.addresses = _resolve(host, port, deadline)
-    if public_only and not all(ipaddress.ip_address(a).is_global for a in facts.addresses):
-        # A hijacked site must not be able to point the watcher at the runner's own network.
-        raise _ProbeFailed(ErrorKind.REDIRECT, "redirected to a private network address")
+    if not private_ok and not all(guard.is_public(a) for a in facts.addresses):
+        facts.addresses = ()  # an issue can be public, so it does not say where this led
+        if facts.redirected:
+            # A hijacked site must not be able to point the watcher at the runner's own network.
+            raise _ProbeFailed(ErrorKind.REDIRECT, "redirected to a private network address")
+        raise _ProbeFailed(
+            ErrorKind.NOT_ALLOWED,
+            "the address leads to a private network. If that is meant to be, add "
+            "'allow_private: true' to this site in helix.yml",
+        )
 
     facts.enter(Step.CONNECT)
     sock = _connect(facts.addresses, port, deadline)
