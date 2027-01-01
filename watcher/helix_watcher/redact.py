@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from urllib.parse import urlsplit, urlunsplit
 
 HIDDEN = "[hidden]"
+MAX_HEADER_CHARS = 2000
 
 #: Response headers worth keeping. Everything else is dropped, cookies above all.
 KEPT_HEADERS = frozenset(
@@ -108,5 +109,7 @@ def keep_headers(headers: Mapping[str, str]) -> dict[str, str]:
     for name, value in headers.items():
         lower = name.lower()
         if lower in KEPT_HEADERS:
+            # Cut first as well: a header can hold 64 KB, and searching that for secrets is slow.
+            value = value[:MAX_HEADER_CHARS]
             kept[lower] = redact_url(value) if lower == "location" else redact(value)[:300]
     return kept
