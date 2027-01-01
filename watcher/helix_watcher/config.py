@@ -31,6 +31,9 @@ DEFAULT_CONTROL_URLS = (
     "https://www.cloudflare.com/cdn-cgi/trace",
 )
 
+#: owner/name on GitHub. Names of managed company accounts contain an underscore.
+REPOSITORY = re.compile(r"[A-Za-z0-9_-]+/[A-Za-z0-9._-]+")
+
 type JsonScalar = str | int | float | bool | None
 
 
@@ -228,7 +231,7 @@ class _Reader:
     def _repo(self, value: object, where: str) -> str | None:
         if value is None:
             return None
-        if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", value):
+        if isinstance(value, str) and REPOSITORY.fullmatch(value):
             return value
         self._problem(f"{where} repo", f"must look like owner/name (got {value!r})")
         return None

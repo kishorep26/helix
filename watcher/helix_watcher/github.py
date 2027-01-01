@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import http.client
 import json
-import re
 import time
 import urllib.error
 import urllib.request
@@ -13,6 +12,7 @@ from datetime import datetime
 from typing import Any
 
 from helix_watcher import __version__
+from helix_watcher.config import REPOSITORY
 from helix_watcher.incidents import LABEL, Incident, Memory, TrackerError
 from helix_watcher.report import TITLE_MIDDLE
 
@@ -49,7 +49,7 @@ class GitHubIssues:
         api_url: str = API_URL,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", repository):
+        if not REPOSITORY.fullmatch(repository):
             raise TrackerError(f"the repository must look like owner/name (got {repository!r})")
         self._base = f"{api_url.rstrip('/')}/repos/{repository}"
         self._token = token

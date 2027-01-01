@@ -144,6 +144,10 @@ def test_a_wrong_repository_name_is_refused(name: str) -> None:
         GitHubIssues(name, "t")
 
 
+def test_a_managed_company_account_can_use_helix() -> None:
+    GitHubIssues("someone_acme/my.status", "t")
+
+
 def test_an_incident_survives_an_owner_who_edits_its_description(
     api: Api, issues: GitHubIssues
 ) -> None:

@@ -109,11 +109,12 @@ def dns(seen: Observation, host: Host) -> Cause | None:
         )
     # The two codes for "no such name" and "a name without addresses". EAI_NODATA is not
     # defined on every system.
-    clear = seen.error.code in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", None))
+    no_name = socket.EAI_NONAME
+    clear = seen.error.code in (no_name, getattr(socket, "EAI_NODATA", no_name))
     return Cause(
         CauseName.DNS,
         "The site's name does not lead to any server",
-        Basis.SEEN if clear and seen.error.code is not None else Basis.DOCUMENTED,
+        Basis.SEEN if clear else Basis.DOCUMENTED,
         (seen.error.message,),
         "Check that the domain has not expired and that its DNS records still exist.",
     )
@@ -274,7 +275,7 @@ def _vercel_error(seen: Observation) -> tuple[str, str] | None:
     return None
 
 
-def _vercel_rule(seen: Observation, wanted: tuple[CauseName, ...]) -> Cause | None:
+def _vercel_rule(seen: Observation, wanted: CauseName) -> Cause | None:
     found = _vercel_error(seen)
     if found is None:
         return None
@@ -286,7 +287,7 @@ def _vercel_rule(seen: Observation, wanted: tuple[CauseName, ...]) -> Cause | No
             "Vercel answered with an error of its own instead of the app",
             "Look the code up at https://vercel.com/docs/errors.",
         )
-    if known.cause not in wanted:
+    if known.cause is not wanted:
         return None
     return Cause(
         known.cause,
@@ -311,7 +312,7 @@ def host_paused(seen: Observation, host: Host) -> Cause | None:
             ("status 540 from Supabase",),
             "Restore the project in the Supabase dashboard.",
         )
-    return _vercel_rule(seen, (CauseName.HOST_PAUSED,))
+    return _vercel_rule(seen, CauseName.HOST_PAUSED)
 
 
 #: Neon's wording as quoted by users:
@@ -342,7 +343,7 @@ def quota_exhausted(seen: Observation, host: Host) -> Cause | None:
             (f'the response contains "{match.group()}"',),
             "Check Usage in the Neon console. The allowance returns at the next billing period.",
         )
-    return _vercel_rule(seen, (CauseName.QUOTA_EXHAUSTED,))
+    return _vercel_rule(seen, CauseName.QUOTA_EXHAUSTED)
 
 
 def service_suspended(seen: Observation, host: Host) -> Cause | None:
@@ -380,7 +381,7 @@ def host_error(seen: Observation, host: Host) -> Cause | None:
             ("response header x-render-routing: no-server", f"status {seen.status}"),
             "Check whether the service was renamed or deleted on Render.",
         )
-    return _vercel_rule(seen, (CauseName.HOST_ERROR,))
+    return _vercel_rule(seen, CauseName.HOST_ERROR)
 
 
 # --- Signals from the app's own health check -------------------------------------------------
