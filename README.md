@@ -18,6 +18,79 @@ Inject a fault, watch the agent investigate, then approve or reject what it prop
 ![Helix console: an agent-diagnosed bad deploy waiting for approval](docs/screenshot.png)
 <sub>Screenshot taken in demo mode (deterministic fake provider, so tokens show 0). Demo GIF: _placeholder, not recorded yet_.</sub>
 
+## Helix watcher: know when your live sites break, and why
+
+An uptime monitor tells you that a site is down. Helix also tells you why, when that can be seen
+from outside, and shows the evidence. It is a GitHub Action: no server, no database, no extra
+account and no secrets. The code is in [`watcher/`](watcher) and works on real sites. It shares
+nothing with the simulated demo described in the rest of this README.
+
+On every run it asks each of your sites for a page. If one fails three times in a row, it opens
+**one GitHub issue** with the likely cause, the evidence and a next step. While the site stays
+broken it keeps that issue up to date. When the site works again it comments how long the outage
+lasted and closes the issue. GitHub's own notifications bring this to your phone.
+
+### Set it up in five minutes
+
+1. Put a `helix.yml` in the top folder of any repository of yours:
+
+   ```yaml
+   sites:
+     - name: My shop
+       checks:
+         - https://my-shop.example.com/
+   ```
+
+   [`watcher/examples/helix.yml`](watcher/examples/helix.yml) shows every setting.
+2. Copy [`watcher/examples/workflow.yml`](watcher/examples/workflow.yml) to
+   `.github/workflows/helix.yml` in the same repository.
+3. Push both files, open the repository's **Actions** tab, choose **Helix** and press
+   **Run workflow**. The run's page shows a table with the result of each check.
+
+To try it on your own computer first (Python 3.12 or newer; nothing is posted):
+
+```bash
+pip install ./watcher
+helix validate          # is helix.yml correct?
+helix check --dry-run   # check the sites and show the issue it would open
+```
+
+### What it can tell you without any secrets
+
+| It can name | How sure it is |
+|---|---|
+| Certificate expired or wrong, name not found, connection refused, no answer in time | high |
+| Vercel: page or deployment missing. Render: no such service | high: seen on real sites |
+| Database or another part down, **if your health page says so** in JSON | high: your app says it |
+| Vercel: project paused, function crashed or timed out. Supabase: paused or over quota | medium: documented by the host, not yet seen live by us |
+| Render: suspended or asleep. Neon: compute time used up | low: reported by other users only |
+
+What it cannot tell you:
+
+- **Why an app answers with a plain 500.** A bad release, a missing setting and a dead database
+  look the same from outside. Helix then says "not known" and lists the facts. A health page that
+  names the broken part, such as `{"status": "degraded", "checks": {"database": false}}`, fixes
+  that.
+- **That a page is right** just because it answers 200. Add `expect_text` or `expect_json`.
+- **Anything between two runs.** Outage times are accurate to one pause between runs.
+
+It avoids false alarms: a failure must repeat within the run, and if the runner's own network is
+down or a firewall blocks Helix, the run fails with "could not check" and no issue is opened.
+Passwords, tokens, cookies and email addresses are removed before anything is posted. That is a
+safety net and not a guarantee, so use a private repository if your error pages show private data.
+
+### How often
+
+The example runs every 30 minutes. Before you change that:
+
+- GitHub Actions is free for public repositories. Private ones have a monthly allowance, and
+  every run counts as at least one minute.
+- A check that reaches a free Neon database wakes it. Every 30 minutes uses about 30 of its 100
+  free hours a month. Every 5 minutes can use them all.
+- A free Render app that is checked more often than every 15 minutes never sleeps.
+- GitHub can start scheduled runs late, and turns them off in public repositories after 60 days
+  without a commit.
+
 ## What it demonstrates
 
 - **A hand-written agent loop** (no agent framework). It uses typed Pydantic tools and runs a
