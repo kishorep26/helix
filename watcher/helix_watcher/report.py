@@ -7,6 +7,7 @@ goes into code spans or code blocks, where links, mentions and HTML do nothing.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
@@ -16,7 +17,12 @@ from helix_watcher.config import Host
 from helix_watcher.probe import Observation
 from helix_watcher.redact import redact
 
+#: Between the site's name and the cause in a title.
+TITLE_MIDDLE = " is failing: "
 EXCERPT_CHARS = 600
+MAX_EVIDENCE = 10
+#: GitHub refuses a description above 65,536 characters. Checks beyond this are only counted.
+MAX_CHECKS_CHARS = 45_000
 #: A pass slower than this is worth a remark.
 SLOW_SECONDS = 15.0
 _HOST_NAMES = {Host.VERCEL: "Vercel", Host.RENDER: "Render", Host.GENERIC: "other"}
@@ -25,8 +31,8 @@ _HOST_NAMES = {Host.VERCEL: "Vercel", Host.RENDER: "Render", Host.GENERIC: "othe
 def issue_title(result: SiteResult) -> str:
     cause = result.main_cause
     if cause is None or cause.name is CauseName.UNKNOWN:
-        return f"{result.site.name} is failing: cause not known yet"
-    return f"{result.site.name} is failing: {_lower_first(cause.summary)}"
+        return f"{result.site.name}{TITLE_MIDDLE}cause not known yet"
+    return f"{result.site.name}{TITLE_MIDDLE}{_lower_first(cause.summary)}"
 
 
 def issue_body(result: SiteResult, since: datetime, now: datetime) -> str:
@@ -44,8 +50,15 @@ def issue_body(result: SiteResult, since: datetime, now: datetime) -> str:
     if cause := result.main_cause:
         lines += ["", "## Likely cause", "", *_cause_lines(cause)]
     lines += ["", "## Failing checks"]
-    for check in result.failing:
-        lines += ["", *_check_lines(check, result.main_cause)]
+    used = 0
+    for index, check in enumerate(result.failing):
+        section = _check_lines(check, result.main_cause)
+        used += sum(len(line) + 1 for line in section)
+        if used > MAX_CHECKS_CHARS:
+            left = len(result.failing) - index
+            lines += ["", f"And {left} more failing checks. The table of the run lists them all."]
+            break
+        lines += ["", *section]
     lines += [
         "",
         "---",
@@ -80,7 +93,9 @@ def _cause_lines(cause: Cause) -> list[str]:
             f"{cause.basis.value})."
         ]
     lines += ["", "Evidence:", ""]
-    lines += [f"- {_code(line)}" for line in cause.evidence]
+    lines += [f"- {_code(line)}" for line in cause.evidence[:MAX_EVIDENCE]]
+    if (more := len(cause.evidence) - MAX_EVIDENCE) > 0:
+        lines.append(f"- and {more} more")
     return [*lines, "", f"Next step: {cause.next_step}"]
 
 
@@ -121,6 +136,7 @@ def _facts(seen: Observation) -> str:
             f"security  {seen.tls_version}, certificate from {issuer}, valid until {expires}"
         )
     facts += [f"{name}: {value}" for name, value in sorted(seen.headers.items())]
+    facts = [_clip(fact) for fact in facts]
     if excerpt := seen.body.strip()[:EXCERPT_CHARS]:
         facts += ["", excerpt + ("..." if len(seen.body.strip()) > EXCERPT_CHARS else "")]
     return _code_block("\n".join(facts))
@@ -159,7 +175,7 @@ def markdown_table(rows: Sequence[Sequence[str]]) -> str:
 def _details(check: CheckResult) -> str:
     if check.cause is not None:
         cause = check.cause
-        evidence = cause.evidence[0] if cause.evidence else ""
+        evidence = _clip(cause.evidence[0]) if cause.evidence else ""
         return f"{cause.name} ({cause.confidence}): {cause.summary} [{evidence}]"
     if check.note:
         return check.note
@@ -191,12 +207,23 @@ def one_line(text: str) -> str:
     return printable(" ".join(text.split())).replace("::", ": :")
 
 
+def _clean(text: str) -> str:
+    """Remove secrets, and characters that are invisible or that cannot be written as UTF-8.
+
+    The start of Helix's own hidden line goes too, so that no page can plant one in an issue.
+    """
+    text = "".join(
+        c for c in text if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf", "Cs")
+    )
+    return redact(text).replace("<!-- helix-incident", "<! helix-incident")
+
+
 def _code(text: str) -> str:
-    return f"`{_clip(' '.join(redact(text).split())).replace('`', chr(39))}`"
+    return f"`{_clip(' '.join(_clean(text).split())).replace('`', chr(39))}`"
 
 
 def _code_block(text: str) -> str:
-    text = redact(text)
+    text = _clean(text)
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
     fence = "`" * max(3, longest + 1)
     return f"{fence}text\n{text}\n{fence}"

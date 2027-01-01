@@ -50,7 +50,7 @@ def test_the_whole_life_of_an_incident(tracker: FakeTracker) -> None:
 
     # A new reason is announced once, also when the two take turns.
     assert run(tracker, failing(DATABASE)) == "updated #1 (new cause)"
-    assert tracker.writes == ["comment 1", "update 1"]
+    assert tracker.writes == ["update 1", "comment 1"]
     for seen in (PAUSED, DATABASE):
         run(tracker, failing(seen))
         assert tracker.writes == ["update 1"]
@@ -60,7 +60,7 @@ def test_the_whole_life_of_an_incident(tracker: FakeTracker) -> None:
     assert tracker.writes == []
 
     assert run(tracker, passing(), NOW + timedelta(hours=2, minutes=5)) == "closed #1"
-    assert tracker.writes == ["comment 1", "close 1"]
+    assert tracker.writes == ["close 1", "comment 1"]
     assert "**2 hours 5 minutes**" in tracker.comments[-1][1]
 
     assert run(tracker, failing(PAUSED)) == "opened #2"
@@ -111,7 +111,7 @@ def test_the_dry_run_reads_but_never_writes(tracker: FakeTracker) -> None:
     record(passing(), dry.open_incidents(), dry, NOW)
     record(failing(PAUSED), [], dry, NOW)
     assert tracker.writes == []
-    starts = ["Would comment", "Would update", "Would comment", "Would close", "Would open"]
+    starts = ["Would update", "Would comment", "Would close", "Would comment", "Would open"]
     assert [text[: len(start)] for text, start in zip(shown, starts, strict=True)] == starts
 
 

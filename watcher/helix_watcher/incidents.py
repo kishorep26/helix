@@ -18,7 +18,8 @@ from helix_watcher.check import SiteResult, Status
 
 LABEL = "helix:incident"
 
-_MEMORY = re.compile(r"<!-- helix-incident (\{.*?\}) -->")
+#: On a line of its own. The last one counts: everything Helix quotes stands above it.
+_MEMORY = re.compile(r"^<!-- helix-incident (\{.*\}) -->\s*$", re.M)
 #: Only a safety limit: a site has far fewer different ways to fail.
 MAX_ANNOUNCED = 20
 
@@ -37,11 +38,11 @@ class Memory:
 
     @classmethod
     def from_text(cls, text: str) -> Memory | None:
-        match = _MEMORY.search(text)
-        if match is None:
+        lines = _MEMORY.findall(text)
+        if not lines:
             return None
         try:
-            data = json.loads(match.group(1))
+            data = json.loads(lines[-1])
             since = datetime.fromisoformat(data["since"])
             announced = tuple(str(a) for a in data["announced"])
             site = str(data["site"])
@@ -110,8 +111,9 @@ def record(
         return _keep(result, mine[0], tracker, now) if mine else _open(result, tracker, now)
     if result.status is Status.OK and mine:
         for incident in mine:
-            tracker.comment(incident.number, report.recovery_comment(incident.memory.since, now))
+            # Closed first: if GitHub refuses that, the next run must not comment once more.
             tracker.close(incident.number)
+            tracker.comment(incident.number, report.recovery_comment(incident.memory.since, now))
         return "closed " + ", ".join(f"#{i.number}" for i in mine)
     return None  # healthy, or not checked: then an open incident stays as it is
 
@@ -133,10 +135,12 @@ def _keep(result: SiteResult, incident: Incident, tracker: Tracker, now: datetim
     memory = incident.memory
     is_new = kind not in memory.announced
     if is_new:
-        tracker.comment(incident.number, report.change_comment(result))
         announced = (*memory.announced, kind)[-MAX_ANNOUNCED:]
         memory = Memory(memory.site, memory.since, announced)
+    # Before the comment, so that one is never repeated because its memory could not be saved.
     tracker.update(incident.number, report.issue_title(result), _body(result, memory, now))
+    if is_new:
+        tracker.comment(incident.number, report.change_comment(result))
     return f"updated #{incident.number}" + (" (new cause)" if is_new else "")
 
 

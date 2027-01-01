@@ -73,7 +73,7 @@ def test_incidents_open_and_close_over_two_runs(
     assert cli.main(["check", "--exit-zero"]) == cli.EXIT_OK
     answer(monkeypatch, GOOD)
     assert cli.main(["check"]) == cli.EXIT_OK
-    assert tracker.writes == ["open 1", "comment 1", "close 1"]
+    assert tracker.writes == ["open 1", "close 1", "comment 1"]
     assert "Shop: closed #1" in capsys.readouterr().out
 
 

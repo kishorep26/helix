@@ -117,6 +117,10 @@ def _check(config: Config, tracker: Tracker, *, exit_zero: bool) -> int:
         except TrackerError as exc:
             all_done = False
             _warn(f"{result.site.name}: the incident could not be recorded: {exc}")
+        except Exception as exc:  # one site's trouble must not stop the others
+            all_done = False
+            reason = f"the watcher itself failed ({type(exc).__name__})"
+            _warn(f"{result.site.name}: the incident could not be recorded: {reason}")
         else:
             if action:
                 actions.append(f"{result.site.name}: {action}")

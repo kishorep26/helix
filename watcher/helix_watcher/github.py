@@ -9,10 +9,12 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 from helix_watcher import __version__
 from helix_watcher.incidents import LABEL, Incident, Memory, TrackerError
+from helix_watcher.report import TITLE_MIDDLE
 
 API_URL = "https://api.github.com"
 TIMEOUT_SECONDS = 20.0
@@ -26,6 +28,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, *args: Any, **kwargs: Any) -> None:
         return None
+
+
+def _memory_from_title(item: dict[str, Any]) -> Memory | None:
+    """What can be recovered when the owner edited the hidden line away.
+
+    Only for an issue opened by a bot, so that a person's own issue is never overwritten.
+    """
+    site, found, _ = str(item.get("title")).partition(TITLE_MIDDLE)
+    if not found or (item.get("user") or {}).get("type") != "Bot":
+        return None
+    return Memory(site, datetime.fromisoformat(item["created_at"]))
 
 
 class GitHubIssues:
@@ -54,7 +67,7 @@ class GitHubIssues:
             if not isinstance(items, list):
                 raise TrackerError("GitHub sent an answer Helix does not understand")
             for item in items:
-                memory = Memory.from_text(item.get("body") or "")
+                memory = Memory.from_text(item.get("body") or "") or _memory_from_title(item)
                 if memory is not None and "pull_request" not in item:
                     incidents.append(Incident(int(item["number"]), memory))
             if len(items) < PAGE_SIZE:
