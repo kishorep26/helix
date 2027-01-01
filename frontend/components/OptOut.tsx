@@ -34,7 +34,7 @@ export function OptOut() {
     setAsking(false);
     if (answer.ok) {
       const { changed, message } = answer.value;
-      setSaid({ title: changed ? "Done." : "Nothing was changed.", text: message });
+      setSaid({ title: changed ? "Done." : "Not done.", text: message });
       return;
     }
     const { code, message } = answer.problem;

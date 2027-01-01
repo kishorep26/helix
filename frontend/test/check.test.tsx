@@ -289,7 +289,7 @@ describe("the pages", () => {
     render(<AboutTheChecks />);
     await userEvent.type(screen.getByLabelText("Your site"), "https://name.example/page");
     await userEvent.click(screen.getByRole("button", { name: "Read my file" }));
-    expect(await screen.findByText(new RegExp("does not exist"))).toBeVisible();
+    expect(await screen.findByText(/does not exist/)).toHaveTextContent(`Not done. ${message}`);
     expect(JSON.parse(String(sent[0].init.body))).toEqual({ host: "name.example" });
     expect(sent[0].url).toBe("/api/opt-out");
   });
