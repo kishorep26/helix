@@ -7,29 +7,39 @@ including name lookup and a slowly dripping body, to one overall deadline.
 
 from __future__ import annotations
 
+import errno
 import http.client
 import ipaddress
 import json
+import re
 import socket
 import ssl
+import string
 import threading
 import time
+import zlib
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 from helix_watcher import __version__
 from helix_watcher.config import Check, JsonScalar
 from helix_watcher.redact import keep_headers, redact, redact_url
 
-MAX_REDIRECTS = 5
+MAX_REDIRECTS = 10
 #: How much of a body is compared with expect_text and expect_json.
 MAX_BODY_BYTES = 1024 * 1024
 #: How much of it, with secrets removed, the cause rules may look at.
 MAX_KEPT_CHARS = 64 * 1024
+
+#: Encodings a page may name. Python knows many more, some of them slow or not for text.
+_CHARSET = re.compile(
+    r"(?:utf-?(?:8|16)|us-ascii|iso-8859-|latin|windows-|cp125|shift|euc-|gb|big5|koi8)[\w-]*", re.I
+)
+_META_CHARSET = re.compile(rb"<meta[^>]{0,200}charset=[\"']?([\w-]{1,40})", re.I)
 
 _REDIRECTS = (301, 302, 303, 307, 308)
 
@@ -148,10 +158,9 @@ def probe(check: Check) -> Observation:
             message = f"the response was not complete within {check.timeout:g} s"
         error = ProbeError(ErrorKind.TIMEOUT, facts.step, message)
     seconds = time.monotonic() - start
-    text = facts.body.decode("utf-8", errors="replace")
+    text, cut = _read_text(facts.body, facts.headers)
     mismatches: list[str] = []
     if error is None and facts.status is not None:
-        cut = len(facts.body) >= MAX_BODY_BYTES
         mismatches = compare(check, facts.status, text, cut=cut)
     return Observation(
         url=redact_url(check.url),
@@ -169,6 +178,25 @@ def probe(check: Check) -> Observation:
         error=error,
         mismatches=tuple(redact(m) for m in mismatches),
     )
+
+
+def _read_text(body: bytes, headers: Mapping[str, str]) -> tuple[str, bool]:
+    """Unpack and decode a body as a browser would. Also says whether its end is missing."""
+    cut = len(body) >= MAX_BODY_BYTES
+    # The request asks for plain content, but some servers only have a compressed copy.
+    if headers.get("content-encoding", "").strip().lower() in ("gzip", "x-gzip", "deflate"):
+        with suppress(zlib.error):  # then it is shown as it came
+            body = zlib.decompressobj(zlib.MAX_WBITS | 32).decompress(body, MAX_BODY_BYTES)
+            cut = cut or len(body) >= MAX_BODY_BYTES
+    named = re.search(r"charset=[\"']?([\w-]+)", headers.get("content-type", ""), re.I)
+    meta = _META_CHARSET.search(body[:2048])
+    charset = named.group(1) if named else meta.group(1).decode() if meta else "utf-8"
+    if body.startswith(b"\xef\xbb\xbf") or not _CHARSET.fullmatch(charset):
+        charset = "utf-8-sig"
+    try:
+        return body.decode(charset, errors="replace"), cut
+    except LookupError:
+        return body.decode("utf-8", errors="replace"), cut
 
 
 def compare(check: Check, status: int, body: str, *, cut: bool = False) -> list[str]:
@@ -231,6 +259,8 @@ def _follow(check: Check, facts: _Facts, deadline: _Deadline) -> None:
         target = facts.headers.get("location")
         if facts.status not in _REDIRECTS or facts.status in check.expect_status or not target:
             return
+        # Browsers accept an address with spaces or plain UTF-8 in it, so visitors get there.
+        target = quote(target.encode("latin-1", "replace"), safe=string.punctuation)
         next_url = urljoin(facts.url, target)
         try:
             parts = urlsplit(next_url)
@@ -311,15 +341,17 @@ def _resolve(host: str, port: int, deadline: _Deadline) -> tuple[str, ...]:
 
 
 def _connect(addresses: tuple[str, ...], port: int, deadline: _Deadline) -> socket.socket:
-    last: OSError | None = None
+    errors: list[OSError] = []
     for index, address in enumerate(addresses):
         # Share the time, so one address that never answers leaves some for the next.
         share = deadline.left() / (len(addresses) - index)
         try:
             return socket.create_connection((address, port), timeout=share)
         except OSError as exc:
-            last = exc
+            errors.append(exc)
     deadline.left()
+    # "No route" is about this machine. What another address answered says more about the site.
+    last = next((e for e in errors if e.errno != errno.ENETUNREACH), next(iter(errors), None))
     if last is None or isinstance(last, TimeoutError):
         raise TimeoutError
     raise _ProbeFailed(

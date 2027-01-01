@@ -7,6 +7,7 @@ trouble with the runner's own network is reported as "could not check" and not a
 
 from __future__ import annotations
 
+import errno
 import threading
 import time
 from collections.abc import Callable, Collection
@@ -14,9 +15,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from enum import StrEnum
 
-from helix_watcher.causes import Cause, CauseName, bot_challenge, find_cause
-from helix_watcher.config import Check, Config, Host, Site
-from helix_watcher.probe import Observation, probe
+from helix_watcher.causes import Basis, Cause, CauseName, bot_challenge, find_cause
+from helix_watcher.config import MAX_CHECKS, Check, Config, Host, Site
+from helix_watcher.probe import ErrorKind, Observation, probe
 
 #: Pauses before the second and third try. A sleeping Render service that turns the first
 #: request away needs up to about 90 seconds to wake.
@@ -30,7 +31,8 @@ CONTROL_TIMEOUT_SECONDS = 10.0
 CONTROL_FRESH_SECONDS = 5.0
 #: Failing tries, made while the runner's network was fine, needed to call a check broken.
 FAILURES_NEEDED = 2
-MAX_WORKERS = 32
+#: All at once, so that slow sites cannot add up to more than the time limit of the job.
+MAX_WORKERS = MAX_CHECKS
 
 type Probe = Callable[[Check], Observation]
 type Sleep = Callable[[float], None]
@@ -137,6 +139,20 @@ def check_sites(
     return [SiteResult(site, tuple(by_site[site.name])) for site in config.sites]
 
 
+def _about_the_watcher(seen: Observation, host: Host) -> str | None:
+    """Why a failed try may only mean that the watcher cannot see what visitors see."""
+    if seen.error is not None:
+        if seen.error.kind is ErrorKind.CONNECTION and seen.error.code == errno.ENETUNREACH:
+            return (
+                "the runner has no route to the site's address; GitHub's runners cannot reach "
+                "a site that only has an IPv6 address"
+            )
+        return None
+    if seen.status == 429 and find_cause(seen, host).basis is Basis.NONE:
+        return "the site answered 429 (too many requests), which may only apply to the watcher"
+    return None
+
+
 def run_check(
     check: Check,
     host: Host,
@@ -155,6 +171,7 @@ def run_check(
     good_needed = 2 if had_incident else 1
     tries: list[Observation] = []
     trusted_failures: list[Observation] = []
+    excuse = "the runner's own network was not working, so this says nothing about the site"
     good_in_a_row = 0
     for number in range(len(pauses) + 1):
         if number:
@@ -171,17 +188,18 @@ def run_check(
             continue
         good_in_a_row = 0
         if challenge := bot_challenge(seen):
-            note = f"a firewall challenged the watcher, so it cannot see the site ({challenge})"
+            note = f"a firewall stopped the watcher, so it cannot see the site ({challenge})"
             return CheckResult(check, Status.NOT_CHECKED, tuple(tries), note=note)
-        if (seen.got_response and seen.error is None) or control.network_works():
+        if reason := _about_the_watcher(seen, host):
+            excuse = reason
+        elif (seen.got_response and seen.error is None) or control.network_works():
             trusted_failures.append(seen)
 
     # Good and bad tries can only be mixed here while an incident is open. That is not a repair.
     mixed = any(seen.ok for seen in tries)
     if len(trusted_failures) < (1 if mixed else FAILURES_NEEDED):
-        note = "the runner's own network was not working, so this says nothing about the site"
         return CheckResult(
-            check, Status.NOT_CHECKED, tuple(tries), len(trusted_failures), note=note
+            check, Status.NOT_CHECKED, tuple(tries), len(trusted_failures), note=excuse
         )
     return CheckResult(
         check,

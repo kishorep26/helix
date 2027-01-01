@@ -80,11 +80,16 @@ type Rule = Callable[[Observation, Host], Cause | None]
 def bot_challenge(seen: Observation) -> str | None:
     """Evidence that a firewall stopped the watcher itself, which says nothing about visitors.
 
-    Cloudflare documents its header. Vercel's is only reported by users.
+    Cloudflare documents its header and its block page. Vercel's header is only reported by users.
     """
     for header in ("cf-mitigated", "x-vercel-mitigated"):
-        if seen.headers.get(header) == "challenge":
-            return f"response header {header}: challenge"
+        if (action := seen.headers.get(header)) in ("challenge", "deny"):
+            return f"response header {header}: {action}"
+    if seen.headers.get("server", "").lower() == "cloudflare" and seen.status in (403, 429):
+        if "Sorry, you have been blocked" in seen.body:
+            return "block page from Cloudflare"
+        if match := re.match(r"\s*error code: 10\d\d\b", seen.body):
+            return f"block page from Cloudflare: {match.group().strip()}"
     return None
 
 
@@ -160,6 +165,14 @@ def timeout(seen: Observation, host: Host) -> Cause | None:
 def connection_failed(seen: Observation, host: Host) -> Cause | None:
     if seen.error is None or seen.error.kind not in (ErrorKind.CONNECTION, ErrorKind.TLS):
         return None
+    if seen.error.kind is ErrorKind.TLS:
+        return Cause(
+            CauseName.CONNECTION_FAILED,
+            "The server can be reached, but no secure connection could be set up",
+            Basis.SEEN,
+            seen.problems,
+            "Check at your host that this domain has a certificate and uses TLS 1.2 or newer.",
+        )
     return Cause(
         CauseName.CONNECTION_FAILED,
         "The server refused or dropped the connection",
@@ -306,6 +319,12 @@ def host_paused(seen: Observation, host: Host) -> Cause | None:
 _NEON_QUOTA_TEXT = re.compile(r"exceeded the compute time quota", re.I)
 
 
+def _may_quote_errors(seen: Observation) -> bool:
+    """Whether an error text in the body can be the app's own, and not a page about the topic."""
+    is_json = "json" in seen.headers.get("content-type", "")
+    return (seen.status or 0) >= 500 or is_json
+
+
 def quota_exhausted(seen: Observation, host: Host) -> Cause | None:
     if _supabase_status(seen) == 402 and "exceeded_" in seen.body:
         return Cause(
@@ -315,7 +334,7 @@ def quota_exhausted(seen: Observation, host: Host) -> Cause | None:
             ("status 402 with an 'exceeded_' code from Supabase",),
             "Check Usage in the Supabase dashboard.",
         )
-    if match := _NEON_QUOTA_TEXT.search(seen.body):
+    if _may_quote_errors(seen) and (match := _NEON_QUOTA_TEXT.search(seen.body)):
         return Cause(
             CauseName.QUOTA_EXHAUSTED,
             "The app says its database has used up its compute time",
@@ -373,6 +392,8 @@ _OTHER_NAMES = frozenset(
     {"cache", "redis", "storage", "queue", "search", "broker", "s3", "elasticsearch"}
 )
 _CONTAINERS = frozenset({"checks", "components", "dependencies", "services", "details"})
+#: These words describe the response itself and never name a part.
+_STATE_NAMES = frozenset({"status", "state", "ok", "healthy", "connected", "error", "message"})
 _DOWN_WORDS = frozenset(
     {
         "down", "unreachable", "disconnected", "unavailable", "unhealthy", "error", "failed",
@@ -406,14 +427,21 @@ def _parts_down(seen: Observation) -> Iterator[tuple[str, str]]:
         for key, value in group.items():
             # Inside "checks" every entry is a part. At the top level only well-known names are,
             # or {"error": false} would read as a part called "error" being down.
-            known = str(key).lower() in _DATABASE_NAMES | _OTHER_NAMES
+            name = str(key).lower()
+            if name in _STATE_NAMES:
+                continue
+            known = name in _DATABASE_NAMES | _OTHER_NAMES
+            if prefix == "details." and not known and not isinstance(value, dict):
+                continue  # many error messages have "details" that are not parts
+            if not listed and value is False and name in ("cache", "search"):
+                continue  # more often an option that is off
             if (listed or known) and _is_down(value):
                 quoted = json.dumps(value, ensure_ascii=False)[:120]
                 yield str(key).lower(), f'the health response says "{prefix}{key}": {quoted}'
 
 
 def database_down(seen: Observation, host: Host) -> Cause | None:
-    if "Couldn't connect to compute node" in seen.body:
+    if _may_quote_errors(seen) and "Couldn't connect to compute node" in seen.body:
         return Cause(
             CauseName.DATABASE_DOWN,
             "The app could not reach its Neon database",
