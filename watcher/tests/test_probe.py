@@ -14,6 +14,7 @@ import threading
 import time
 import zlib
 from collections.abc import Iterator
+from contextlib import suppress
 from functools import partial
 from pathlib import Path
 
@@ -51,6 +52,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(b"only this")
         elif path == "/redirect":
             self._start(302, {"Location": self.server.redirect})
+        elif path == "/slow-headers":  # a header line that never ends
+            self._send_for_ever(b"HTTP/1.1 200 OK\r\nX-Slow: ", b"x", 0.02)
+        elif path == "/continue":
+            self._send_for_ever(b"", b"HTTP/1.1 100 Continue\r\n\r\n" * 100)
+        elif path == "/endless":
+            self._send_for_ever(b"HTTP/1.1 200 OK\r\n\r\n", b"x" * 10_000)
+        elif path == "/tiny-chunks":
+            head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+            self._send_for_ever(head, b"1\r\nx\r\n" * 1000)
+        elif path == "/huge-headers":
+            self._send_for_ever(b"HTTP/1.1 200 OK\r\n", b"X-Big: " + b"x" * 60_000 + b"\r\n")
+        elif path == "/headers":  # what the request looked like
+            self._start(200, {"Content-Type": "text/plain"})
+            self.wfile.write(f"{self.command} {self.path}\n{self.headers}".encode())
         elif path == "/garbage":
             self.wfile.write(b"this is not http\r\n\r\n")
         elif path == "/moved":
@@ -79,6 +94,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path.startswith("/hops/"):
             left = int(path.removeprefix("/hops/"))
             self._start(302, {"Location": f"/hops/{left - 1}" if left else "/ok"})
+        elif path.startswith("/leave/"):  # some steps, then out through /redirect
+            left = int(path.removeprefix("/leave/"))
+            self._start(302, {"Location": f"/leave/{left - 1}" if left else "/redirect"})
         elif path == "/to-umlaut":
             self._start(301, {"Location": "/café?q=ü".encode().decode("latin-1")})
         elif path == "/to-space":
@@ -108,6 +126,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_HEAD(self) -> None:
         self._start(200, {"Content-Length": "5"})
+
+    def _send_for_ever(self, first: bytes, rest: bytes, pause: float = 0) -> None:
+        with suppress(OSError):
+            self.wfile.write(first)
+            while True:
+                self.wfile.write(rest)
+                time.sleep(pause)
 
     def _start(self, status: int, headers: dict[str, str]) -> None:
         self.send_response(status)
@@ -139,7 +164,7 @@ def serve(
         server.page = page
     if context is not None:
         server.socket = context.wrap_socket(server.socket, server_side=True)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
     yield server.server_address[1]
     server.shutdown()
     server.server_close()

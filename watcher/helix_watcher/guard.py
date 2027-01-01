@@ -8,6 +8,11 @@ machines hand out their own credentials.
 from __future__ import annotations
 
 import ipaddress
+import re
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+from helix_watcher.config import Host, guess_host, valid_hostname
 
 #: Written out instead of trusting `is_global` alone, which changes between Python versions and
 #: accepts multicast, IPv4 addresses inside IPv6 ones, and Azure's internal service address.
@@ -54,3 +59,94 @@ def is_public(address: str) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip not in _PUBLIC_IPV6:
         return False
     return ip.is_global and not any(ip in network for network in _NOT_PUBLIC)
+
+
+#: Names that only mean something inside one network. The first group is reserved or blocked on
+#: the public internet; none of them can be a public site.
+_INSIDE_NAMES = (
+    "localhost", "local", "internal", "invalid", "test", "onion", "home.arpa",
+    "localdomain", "lan", "home", "corp", "intranet", "private",
+)  # fmt: skip
+MAX_URL_CHARS = 4096
+#: A name whose last part is a number is read as an IPv4 address: 127.1, 2130706433, 0x7f.1.
+_NUMERIC_END = re.compile(r"(?:[0-9]+|0x[0-9a-f]*)", re.I)
+
+NOT_AN_ADDRESS = "this is not a complete web address, such as https://example.com"
+TOO_LONG = "the address is too long"
+OTHER_SCHEME = "Helix only opens addresses that start with https:// or http://"
+HAS_LOGIN = "the address contains a user name or password. Remove it and try again"
+IP_ADDRESS = "Helix finds sites by name, not by IP address. Use the site's domain name"
+OTHER_PORT = "Helix only uses the standard ports, 443 for https and 80 for http"
+INSIDE_NAME = "this name only works inside a private network. Helix checks public sites"
+OWN_HOST = "Helix does not check itself"
+NOT_PUBLIC = "this name does not lead to a public server, so Helix did not connect to it"
+
+
+class NotAllowed(Exception):
+    """Helix will not open an address. The message is fixed text that never quotes the address."""
+
+
+@dataclass(frozen=True)
+class Hosted:
+    """Settings for a public website, where strangers say what to fetch.
+
+    What cannot be changed here is part of the mode: GET only, the standard ports, names instead
+    of IP addresses, connections over IPv4, and no way to permit a private address.
+    """
+
+    #: The page that explains the checks. Every checked site sees it in the User-Agent.
+    contact: str
+    #: Hosts that lead to Helix itself. They and everything below them are refused, like the host
+    #: of `contact`.
+    own_hosts: tuple[str, ...] = ()
+    max_redirects: int = 5
+    seconds_per_try: float = 10
+    seconds_in_total: float = 25
+    #: A free Render service that is asleep takes about a minute to answer (63 s observed).
+    wake_seconds_per_try: float = 90
+    wake_seconds_in_total: float = 120
+
+    def __post_init__(self) -> None:
+        if not re.fullmatch(r"https?://[A-Za-z0-9][!-'*-~]*", self.contact):
+            raise ValueError("contact must be the full address of the page about the checks")
+        if isinstance(self.own_hosts, str):
+            raise ValueError("own_hosts must be a tuple of host names")
+
+    def try_seconds(self, url: str) -> float:
+        asleep = guess_host(url) is Host.RENDER
+        return self.wake_seconds_per_try if asleep else self.seconds_per_try
+
+    def total_seconds(self, url: str) -> float:
+        asleep = guess_host(url) is Host.RENDER
+        return self.wake_seconds_in_total if asleep else self.seconds_in_total
+
+    def vet_url(self, url: str) -> None:
+        """Raise NotAllowed unless a stranger may have this address opened.
+
+        Where its name leads is checked later, by `is_public`.
+        """
+        if len(url) > MAX_URL_CHARS:
+            raise NotAllowed(TOO_LONG)
+        try:
+            parts = urlsplit(url)
+            host, port = (parts.hostname or "").removesuffix("."), parts.port
+        except ValueError:
+            raise NotAllowed(NOT_AN_ADDRESS) from None
+        if parts.scheme not in ("http", "https"):
+            raise NotAllowed(OTHER_SCHEME)
+        if "@" in parts.netloc:
+            raise NotAllowed(HAS_LOGIN)
+        if ":" in host or _NUMERIC_END.fullmatch(host.rpartition(".")[2]):
+            raise NotAllowed(IP_ADDRESS)
+        if not valid_hostname(host):
+            raise NotAllowed(NOT_AN_ADDRESS)
+        if "." not in host or _is_below(host, _INSIDE_NAMES):
+            raise NotAllowed(INSIDE_NAME)
+        if port not in (None, 443 if parts.scheme == "https" else 80):
+            raise NotAllowed(OTHER_PORT)
+        if _is_below(host, (urlsplit(self.contact).hostname or "", *self.own_hosts)):
+            raise NotAllowed(OWN_HOST)
+
+
+def _is_below(host: str, names: tuple[str, ...]) -> bool:
+    return any(f".{host}".endswith(f".{name.lower().strip('.')}") for name in names if name)
