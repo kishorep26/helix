@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import gzip
 import http.server
 import json
 import shutil
@@ -10,6 +12,7 @@ import ssl
 import subprocess
 import threading
 import time
+import zlib
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -19,8 +22,12 @@ from helix_watcher import probe as probe_module
 from helix_watcher.config import Check, JsonScalar
 from helix_watcher.probe import ErrorKind, Step, compare, probe
 
+type Page = tuple[str, str, bytes]
+
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    server: Server
+
     def do_GET(self) -> None:
         path = self.path.partition("?")[0]
         if path == "/drip":  # never idle for long, never done
@@ -48,6 +55,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._start(307, {"Location": f"http://127.0.0.1:{port}/ok"})
         elif path == "/bad-target":
             self._start(302, {"Location": "file:///etc/passwd"})
+        elif path.startswith("/hops/"):
+            left = int(path.removeprefix("/hops/"))
+            self._start(302, {"Location": f"/hops/{left - 1}" if left else "/ok"})
+        elif path == "/to-umlaut":
+            self._start(301, {"Location": "/café?q=ü".encode().decode("latin-1")})
+        elif path == "/to-space":
+            self._start(301, {"Location": "/a b"})
+        elif path == "/page":
+            content_type, encoding, body = self.server.page
+            self._start(200, {"Content-Type": content_type, "Content-Encoding": encoding})
+            self.wfile.write(body)
         elif path == "/big":
             self._start(200, {})
             self.wfile.write(b"x" * (2 * 1024 * 1024))
@@ -82,13 +100,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
+    #: What /page answers with: content type, content encoding and body.
+    page: Page = ("", "", b"")
 
     def handle_error(self, request: object, client_address: object) -> None:
         pass  # clients that hang up early are part of these tests
 
 
-def serve(context: ssl.SSLContext | None = None) -> Iterator[int]:
+def serve(context: ssl.SSLContext | None = None, page: Page | None = None) -> Iterator[int]:
     server = Server(("127.0.0.1", 0), Handler)
+    if page is not None:
+        server.page = page
     if context is not None:
         server.socket = context.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -293,3 +315,90 @@ def test_expected_text_and_status() -> None:
         "status 500, expected 200 or 204",
         'the text "cart" is not on the page in the first 1 MB',
     ]
+
+
+TEXT = "Café — in den Warenkorb"
+
+
+@pytest.mark.parametrize(
+    ("content_type", "encoding", "body"),
+    [
+        # Some servers compress whatever the request asks for, or hold only compressed files.
+        ("text/html; charset=utf-8", "gzip", gzip.compress(TEXT.encode())),
+        ("text/html; charset=utf-8", "deflate", zlib.compress(TEXT.encode())),
+        ('text/html; charset="windows-1252"', "", TEXT.encode("cp1252")),
+        ("text/html", "", b'<meta charset="windows-1252">' + TEXT.encode("cp1252")),
+        ("text/html; charset=no-such-thing", "", TEXT.encode()),
+        ("text/html; charset=punycode", "", TEXT.encode()),
+    ],
+)
+def test_text_is_found_however_the_page_is_encoded(
+    content_type: str, encoding: str, body: bytes
+) -> None:
+    for port in serve(page=(content_type, encoding, body)):
+        seen = probe(Check("t", f"http://127.0.0.1:{port}/page", 5, expect_text="Café"))
+        assert seen.problems == ()
+
+
+def test_json_with_a_byte_order_mark_is_read() -> None:
+    for port in serve(page=("application/json", "", b'\xef\xbb\xbf{"status": "ok"}')):
+        check = Check("t", f"http://127.0.0.1:{port}/page", 5, expect_json={"status": "ok"})
+        assert probe(check).problems == ()
+
+
+def test_a_small_page_cannot_unpack_into_a_huge_one() -> None:
+    bomb = gzip.compress(b"x" * (50 * 1024 * 1024))
+    for port in serve(page=("text/plain", "gzip", bomb)):
+        seen = probe(Check("t", f"http://127.0.0.1:{port}/page", 5, expect_text="y"))
+        assert seen.problems == ('the text "y" is not on the page in the first 1 MB',)
+
+
+def test_damaged_compression_is_a_result_and_not_a_crash() -> None:
+    for port in serve(page=("text/plain", "gzip", b"not gzip")):
+        assert ask(port, "/page").ok
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Brotli needs a dependency. Decide: add one, or answer 'could not check' instead.",
+)
+def test_a_page_in_brotli_is_not_called_broken() -> None:
+    for port in serve(page=("text/plain", "br", b"\x1b\x04\x00\xf8\x8d\x94\x6e")):
+        assert probe(Check("t", f"http://127.0.0.1:{port}/page", 5, expect_text="hello")).ok
+
+
+def test_a_long_but_finite_chain_of_redirects_is_followed(port: int) -> None:
+    assert ask(port, "/hops/8").ok
+
+
+@pytest.mark.parametrize("path", ["/to-umlaut", "/to-space"])
+def test_a_redirect_to_an_address_that_is_not_encoded(port: int, path: str) -> None:
+    """Browsers follow these, so visitors see a working site."""
+    seen = ask(port, path)
+    assert seen.problems == ()
+    assert seen.final_url.endswith(("/caf%C3%A9?q=[hidden]", "/a%20b"))
+
+
+def test_the_error_of_the_address_that_could_be_reached_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GitHub's runners have no IPv6, so the last address always fails in the same way."""
+    errors = {"192.0.2.1": errno.ECONNREFUSED, "2001:db8::1": errno.ENETUNREACH}
+
+    def connect(address: tuple[str, int], timeout: float) -> socket.socket:
+        raise OSError(errors[address[0]], "x")
+
+    def connect_slowly(address: tuple[str, int], timeout: float) -> socket.socket:
+        if address[0] == "192.0.2.1":
+            raise TimeoutError
+        raise OSError(errno.ENETUNREACH, "x")
+
+    monkeypatch.setattr(probe_module, "_resolve", lambda *args: tuple(errors))
+    monkeypatch.setattr(socket, "create_connection", connect)
+    seen = ask(80, "/")
+    assert seen.error is not None
+    assert seen.error.code == errno.ECONNREFUSED
+    monkeypatch.setattr(socket, "create_connection", connect_slowly)
+    seen = ask(80, "/")
+    assert seen.error is not None
+    assert seen.error.kind is ErrorKind.TIMEOUT

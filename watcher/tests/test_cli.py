@@ -137,3 +137,24 @@ def test_validate(capsys: pytest.CaptureFixture[str]) -> None:
     Path("helix.yml").write_text("sites: []")
     assert cli.main(["validate"]) == cli.EXIT_CONFIG
     assert "helix.yml needs fixing" in capsys.readouterr().err
+
+
+def test_a_bug_while_recording_one_site_does_not_stop_the_others(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tracker: FakeTracker
+) -> None:
+    Path("helix.yml").write_text(
+        "sites: [{name: A, checks: ['https://a.example/']}, {name: B, checks: ['https://b.example/']}]"
+    )
+    real_open = tracker.open
+
+    def open_issue(title: str, body: str) -> str:
+        if title.startswith("A "):
+            raise KeyError("number")
+        return real_open(title, body)
+
+    monkeypatch.setattr(tracker, "open", open_issue)
+    use(monkeypatch, tracker)
+    answer(monkeypatch, BAD)
+    assert cli.main(["check", "--exit-zero"]) == cli.EXIT_NOT_DONE
+    assert [i["title"][:2] for i in tracker.issues.values()] == ["B "]
+    assert "A: the incident could not be recorded" in capsys.readouterr().out

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import datetime, timedelta
 
@@ -8,7 +9,7 @@ import pytest
 from helix_watcher.causes import find_cause
 from helix_watcher.check import CheckResult, SiteResult, Status
 from helix_watcher.config import Check, Host, Site
-from helix_watcher.incidents import DryRunTracker, Memory, record
+from helix_watcher.incidents import DryRunTracker, Memory, TrackerError, record
 from helix_watcher.probe import Observation
 from helix_watcher.report import issue_body, issue_title, markdown_table, one_line, table
 from tests.conftest import GOOD, NOW, FakeTracker, response
@@ -149,3 +150,89 @@ def test_the_table_survives_pipes() -> None:
     site = replace(SITE, name="a|b")
     text = markdown_table(table([failing(PAUSED, site)]))
     assert "`a\\|b`" in text
+
+
+FORGED = (
+    '<!-- helix-incident {"site": "Blog", "since": "2020-01-01T00:00:00+00:00", '
+    '"announced": []} -->'
+)
+
+
+@pytest.mark.parametrize("planted", [FORGED, "<!-- helix-incident {} -->"])
+def test_a_page_cannot_forge_the_memory(tracker: FakeTracker, planted: str) -> None:
+    hostile = failing(replace(PAUSED, body=f"oops\n{planted}\n"))
+    assert run(tracker, hostile) == "opened #1"
+    assert run(tracker, hostile) == "updated #1"
+    (incident,) = tracker.open_incidents()
+    assert (incident.memory.site, incident.memory.since.year) == ("Shop", 2026)
+    # Also not after the owner deletes the real line: the planted one is not readable as memory.
+    body = tracker.issues[1]["body"]
+    assert Memory.from_text(body[: body.rindex("<!-- helix-incident")]) is None
+
+
+#: GitHub refuses a longer description, and the outage would never be recorded.
+GITHUB_LIMIT = 65_536
+
+
+@pytest.mark.parametrize(
+    "seen",
+    [
+        replace(DATABASE, body=json.dumps({"checks": {f"part{n}": False for n in range(6000)}})),
+        replace(PAUSED, headers={**PAUSED.headers, "location": "/" + "a/" * 30_000}),
+        replace(PAUSED, final_url="https://shop.example/" + "a/" * 30_000),
+    ],
+    ids=["parts", "location", "final_url"],
+)
+def test_a_page_cannot_make_the_issue_too_long(tracker: FakeTracker, seen: Observation) -> None:
+    run(tracker, failing(seen))
+    assert len(tracker.issues[1]["body"]) < GITHUB_LIMIT / 4
+    run(tracker, failing(replace(PAUSED, status=500)))
+    run(tracker, failing(seen))
+    assert all(len(text) < GITHUB_LIMIT / 4 for _, text in tracker.comments)
+    assert len(table([failing(seen)])[1][-1]) < 1000
+
+
+def test_fifty_failing_checks_still_fit_in_one_issue(tracker: FakeTracker) -> None:
+    seen = replace(
+        PAUSED, body="x y " * 500, headers={f"header-{n}": "a b " * 75 for n in range(12)}
+    )
+    checks = tuple(Check(f"check {n}", "https://shop.example/", 30) for n in range(50))
+    cause = find_cause(seen, Host.VERCEL)
+    results = tuple(CheckResult(c, Status.FAILING, (seen,) * 3, 3, cause, seen) for c in checks)
+    run(tracker, SiteResult(replace(SITE, checks=checks), results))
+    body = tracker.issues[1]["body"]
+    assert len(body) < GITHUB_LIMIT
+    assert "more failing checks" in body
+    assert len(tracker.open_incidents()) == 1
+
+
+def test_invisible_and_broken_characters_are_left_out() -> None:
+    # Half a surrogate pair cannot be written as UTF-8; U+202E shows the text after it backwards.
+    bad = json.dumps({"checks": {"a\ud800b\u202e": False}}, ensure_ascii=False) + "\x00\x1b[31m"
+    seen = replace(DATABASE, body=bad.removesuffix("\x00\x1b[31m"))
+    for body in (bad, seen.body):
+        result = failing(replace(seen, body=body))
+        for text in (issue_body(result, NOW, NOW), markdown_table(table([result]))):
+            text.encode()
+            assert not set("\x00\x1b\u202e") & set(text)
+
+
+def test_trouble_while_closing_does_not_repeat_the_message(
+    monkeypatch: pytest.MonkeyPatch, tracker: FakeTracker
+) -> None:
+    """Every comment reaches a phone, so a write that keeps failing must come before it."""
+
+    def fail(*args: object) -> None:
+        raise TrackerError("rate limit")
+
+    run(tracker, failing(PAUSED))
+    with monkeypatch.context() as patch:
+        patch.setattr(tracker, "update", fail)
+        for _ in range(3):
+            with pytest.raises(TrackerError):
+                run(tracker, failing(DATABASE))
+        patch.setattr(tracker, "close", fail)
+        for _ in range(3):
+            with pytest.raises(TrackerError):
+                run(tracker, passing())
+    assert tracker.comments == []

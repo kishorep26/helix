@@ -87,3 +87,37 @@ def test_long_hostile_text_does_not_stall(unit: str) -> None:
     start = time.monotonic()
     redact(unit * (64 * 1024 // len(unit)))
     assert time.monotonic() - start < 5
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"vck_{SECRET}",
+        f"vca_{SECRET}",
+        f"whsec_{SECRET}",
+        f"<password>{SECRET}</password>",
+        f"<td>DB_PASSWORD</td>\n  <td><pre>{SECRET}</pre></td>",
+        f'"password" => "{SECRET}"',
+        f"https://hooks.slack.com/services/T0/B0/{SECRET}",
+        f"https://api.telegram.org/bot123456789:AAF{SECRET}abcdefghijklmnopq/getMe",
+        f"GET https://api.example/v1?q=x&key={SECRET} failed",
+        f"/callback?code={SECRET}",
+        f"sqlserver://user:{SECRET}@db.example:1433",
+        f"jdbc:postgresql://db.example/app?user=a&password={SECRET}",
+        f'{{"headers": {{"X-Auth-Token": "{SECRET}"}}}}',
+        f"vercel token: {SECRET}",
+        f"GROQ_API_KEY=gsk_{SECRET}",
+        f"github_pat_11ABC_{SECRET}",
+    ],
+)
+def test_more_secrets_as_error_pages_show_them(text: str) -> None:
+    hidden = redact(text)
+    assert SECRET not in hidden
+    assert redact(hidden) == hidden
+
+
+@pytest.mark.parametrize("unit", ["<password>", "password</", "?key=", "1234567890:", "a=", "<td>"])
+def test_more_hostile_text_does_not_stall(unit: str) -> None:
+    start = time.monotonic()
+    redact(unit * (64 * 1024 // len(unit)))
+    assert time.monotonic() - start < 5

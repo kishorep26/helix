@@ -174,3 +174,67 @@ def test_what_the_host_says_comes_before_what_the_app_says() -> None:
 def test_a_firewall_challenge_is_recognised() -> None:
     assert bot_challenge(app_says("", 403, {"cf-mitigated": "challenge"}))
     assert not bot_challenge(app_says("", 403))
+
+
+NEON_WORDS = ["Couldn't connect to compute node", "exceeded the compute time quota"]
+
+
+@pytest.mark.parametrize("words", NEON_WORDS)
+@pytest.mark.parametrize("status", [200, 404])
+def test_a_page_about_an_outage_is_not_an_outage(words: str, status: int) -> None:
+    """For example a blog post on the topic, when only expect_text or the address is wrong."""
+    seen = app_says(f"<p>How I fixed: {words}</p>", status, {"content-type": "text/html"})
+    assert find_cause(seen, Host.VERCEL).name is CauseName.UNKNOWN
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"error": "bad input", "details": {"retryable": false}}',
+        '{"error": "boom", "details": {"status": "error"}}',
+        '{"services": {"status": "error"}}',
+        '{"error": "boom", "cache": false}',
+        '{"error": "boom", "search": false}',
+    ],
+)
+def test_an_ordinary_error_message_does_not_name_a_part(body: str) -> None:
+    assert find_cause(app_says(body), Host.GENERIC).name is CauseName.UNKNOWN
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"details": {"mail": {"status": "DOWN"}}}',
+        '{"details": {"redis": false}}',
+        '{"cache": "down"}',
+        '{"checks": {"cache": false}}',
+    ],
+)
+def test_a_part_that_is_named_as_down_still_counts(body: str) -> None:
+    assert find_cause(app_says(body), Host.GENERIC).name is CauseName.DEPENDENCY_DOWN
+
+
+def test_a_failed_handshake_is_not_called_a_refused_connection() -> None:
+    """Seen on tls-v1-0.badssl.com:1010. The server is up; its TLS setup is the problem."""
+    message = "no secure connection: SSLV3_ALERT_HANDSHAKE_FAILURE"
+    cause = find_cause(no_response(ProbeError(ErrorKind.TLS, Step.TLS, message)), Host.GENERIC)
+    assert cause.name is CauseName.CONNECTION_FAILED
+    assert "secure connection" in cause.summary
+    assert "certificate" in cause.next_step
+
+
+@pytest.mark.parametrize(
+    "seen",
+    [
+        app_says("", 403, {"x-vercel-mitigated": "deny"}),
+        app_says("error code: 1020", 403, {"server": "cloudflare"}),
+        app_says("<h1>Sorry, you have been blocked</h1>", 403, {"server": "cloudflare"}),
+    ],
+)
+def test_a_firewall_that_blocks_outright_is_recognised(seen: Observation) -> None:
+    assert bot_challenge(seen)
+
+
+def test_an_app_that_talks_about_blocking_is_not_a_firewall() -> None:
+    assert not bot_challenge(app_says("Sorry, you have been blocked", 403))
+    assert not bot_challenge(app_says("error code: 522", 522, {"server": "cloudflare"}))

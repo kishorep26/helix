@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import errno
 from dataclasses import replace
 
 import pytest
 
 from helix_watcher.causes import CauseName
 from helix_watcher.check import (
+    MAX_WORKERS,
     RETRY_PAUSES,
     CheckResult,
     SiteResult,
@@ -13,8 +15,8 @@ from helix_watcher.check import (
     check_sites,
     run_check,
 )
-from helix_watcher.config import Check, Config, Host, Site
-from helix_watcher.probe import Observation
+from helix_watcher.config import MAX_CHECKS, Check, Config, Host, Site
+from helix_watcher.probe import ErrorKind, Observation, ProbeError, Step
 from helix_watcher.report import issue_body
 from tests.conftest import GOOD, NOW, TIMEOUT, Pauses, Script, network, no_response, response
 
@@ -143,3 +145,29 @@ def test_a_named_cause_leads_over_an_unknown_one() -> None:
     (result,) = check_sites(config, ask=ask, control=network(True), sleep=Pauses())
     assert result.main_cause is not None
     assert result.main_cause.name is CauseName.HOST_PAUSED
+
+
+def test_a_rate_limit_is_not_an_outage() -> None:
+    """Runners share their addresses, so a limit that the watcher hits says little of visitors."""
+    limited = replace(BAD, status=429, headers={})
+    result, _ = run(limited)
+    assert result.status is Status.NOT_CHECKED
+    assert "429" in (result.note or "")
+    # With proof of a real failure in between, it is one.
+    assert run(BAD, limited, BAD)[0].status is Status.FAILING
+    # A host that says why it answers 429 is still believed.
+    sleeping = {"x-render-routing": "hibernate-rate-limited"}
+    assert run(replace(limited, headers=sleeping))[0].status is Status.FAILING
+
+
+def test_an_address_the_runner_has_no_route_to_is_not_an_outage() -> None:
+    """A site with only an IPv6 address works for visitors but not from GitHub's runners."""
+    error = ProbeError(ErrorKind.CONNECTION, Step.CONNECT, "no route", errno.ENETUNREACH)
+    result, _ = run(no_response(error))
+    assert result.status is Status.NOT_CHECKED
+    assert "IPv6" in (result.note or "")
+
+
+def test_every_check_can_run_at_once() -> None:
+    """A second round of slow checks would outlast the 20 minutes in the example workflow."""
+    assert MAX_WORKERS >= MAX_CHECKS

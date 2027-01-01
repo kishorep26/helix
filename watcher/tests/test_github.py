@@ -142,3 +142,21 @@ def test_an_unreachable_api_is_a_clear_error() -> None:
 def test_a_wrong_repository_name_is_refused(name: str) -> None:
     with pytest.raises(TrackerError, match="owner/name"):
         GitHubIssues(name, "t")
+
+
+def test_an_incident_survives_an_owner_who_edits_its_description(
+    api: Api, issues: GitHubIssues
+) -> None:
+    """Otherwise the next run opens a second issue and nothing ever closes the first."""
+    item = {
+        "number": 7,
+        "title": "Shop is failing: the certificate has expired",
+        "body": "I am on it",
+        "created_at": "2026-12-31T12:00:00Z",
+        "user": {"type": "Bot"},
+    }
+    by_a_person = {**item, "number": 8, "user": {"type": "User"}}
+    unrelated = {**item, "number": 9, "title": "Shop is slow"}
+    api.answers = [(200, [item, by_a_person, unrelated])]
+    (incident,) = issues.open_incidents()
+    assert (incident.number, incident.memory) == (7, Memory("Shop", NOW))

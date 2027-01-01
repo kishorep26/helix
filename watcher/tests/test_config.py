@@ -99,6 +99,7 @@ def test_all_problems_are_reported_at_once_with_their_place() -> None:
     ("settings", "expected"),
     [
         ("timeout: 0", "timeout: must be a number of seconds"),
+        ("timeout: 0.01", "timeout: must be a number of seconds from 1"),
         ("timeout: .nan", "timeout: must be a number of seconds"),
         ("timeout: 9999", "timeout: must be a number of seconds"),
         ("timeout: yes", "timeout: must be a number of seconds"),
