@@ -6,7 +6,9 @@ requires-python = ">=3.12"
 license = { text = "MIT" }
 dependencies = [
     "fastapi>=0.165.0",
-    # Used by the engine in ../watcher, which is found as source and not installed.
+    # The checking engine, from ../watcher (see [tool.uv.sources]). Vercel ships only this
+    # service's own folder, so the engine has to be installed and cannot be found as source.
+    "helix-watcher",
     "pyyaml>=6.0.3",
 ]
 
@@ -19,6 +21,9 @@ dev = [
     "types-pyyaml>=6.0.12",
     "pip-audit>=2.10.1",
 ]
+
+[tool.uv.sources]
+helix-watcher = { path = "../watcher" }
 
 [build-system]
 requires = ["hatchling>=1.33.0"]

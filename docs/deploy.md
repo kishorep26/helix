@@ -3,9 +3,11 @@
 One Vercel project with two services, described in `vercel.json`: `web` (`frontend/`, Next.js) and
 `api` (`backend/`, FastAPI, entry point `helix.api.asgi:app`). Requests to `/api/*` go to `api`.
 
-The checking engine is in `watcher/`, next to `backend/`. `backend/helix/engine.py` is the only file
-that knows this. It takes an installed `helix_watcher` or a copy at `backend/helix_watcher` first,
-and the sibling folder otherwise.
+The checking engine is in `watcher/`, next to `backend/`. Vercel ships only a service's own folder,
+so the engine cannot be found as source there: `backend/pyproject.toml` lists it as the dependency
+`helix-watcher` and `[tool.uv.sources]` points that name at `../watcher`. Vercel builds with uv and
+installs it. With pip, install both in one command (`pip install ../watcher -e ".[dev]"`), so pip
+never looks for that name on the public index.
 
 A check can take 25 seconds, and 120 for a sleeping site on Render. The time limit of the function
 must be at least 180 seconds.
@@ -35,6 +37,6 @@ Behind another platform than Vercel, first check `backend/helix/api/visitor.py`:
 
 ```bash
 cd backend
-python3.12 -m venv .venv && .venv/bin/pip install -e ".[dev]"
+python3.12 -m venv .venv && .venv/bin/pip install ../watcher -e ".[dev]"
 .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy && .venv/bin/pytest -q
 ```

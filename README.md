@@ -282,7 +282,7 @@ Requirements: Python 3.12, Node 26 LTS, and PostgreSQL 14+.
 ```bash
 # backend
 cd backend
-python3.12 -m venv .venv && .venv/bin/pip install -e ".[dev]"
+python3.12 -m venv .venv && .venv/bin/pip install ../watcher -e ".[dev]"
 export DATABASE_URL=postgresql+asyncpg://helix:helix@localhost:5432/helix
 .venv/bin/alembic upgrade head
 .venv/bin/uvicorn helix.api.main:create_app --factory --port 8000   # terminal 1

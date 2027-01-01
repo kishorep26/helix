@@ -21,8 +21,9 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: backend/pyproject.toml
-      # The engine is used from ../watcher, as in the repository.
-      - run: pip install -e ".[dev]"
+      # The engine is installed from ../watcher in the same command, so pip never looks for a
+      # package of that name on the public index.
+      - run: pip install ../watcher -e ".[dev]"
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy

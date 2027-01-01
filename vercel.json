@@ -8,11 +8,22 @@
     "api": {
       "root": "backend/",
       "framework": "fastapi",
-      "entrypoint": "helix.api.asgi:app"
+      "entrypoint": "helix.api.asgi:app",
+      "maxDuration": 180
     }
   },
   "rewrites": [
-    { "source": "/api/(.*)", "destination": { "service": "api" } },
-    { "source": "/(.*)", "destination": { "service": "web" } }
+    {
+      "source": "/api/(.*)",
+      "destination": {
+        "service": "api"
+      }
+    },
+    {
+      "source": "/(.*)",
+      "destination": {
+        "service": "web"
+      }
+    }
   ]
 }

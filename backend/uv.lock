@@ -344,6 +344,7 @@ version = "3.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
+    { name = "helix-watcher" },
     { name = "pyyaml" },
 ]
 
@@ -360,7 +361,27 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.165.0" },
+    { name = "helix-watcher", directory = "../watcher" },
     { name = "httpx2", marker = "extra == 'dev'" },
+    { name = "mypy", marker = "extra == 'dev'", specifier = ">=2.4.1" },
+    { name = "pip-audit", marker = "extra == 'dev'", specifier = ">=2.10.1" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.2.0" },
+    { name = "pyyaml", specifier = ">=6.0.3" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.17.6" },
+    { name = "types-pyyaml", marker = "extra == 'dev'", specifier = ">=6.0.12" },
+]
+provides-extras = ["dev"]
+
+[[package]]
+name = "helix-watcher"
+version = "2.0.0"
+source = { directory = "../watcher" }
+dependencies = [
+    { name = "pyyaml" },
+]
+
+[package.metadata]
+requires-dist = [
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=2.4.1" },
     { name = "pip-audit", marker = "extra == 'dev'", specifier = ">=2.10.1" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.2.0" },
