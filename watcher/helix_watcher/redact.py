@@ -51,20 +51,33 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     # Any other address with a password in it.
     (re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]{0,20}://)[^\s/@\"'<>]{1,300}@"), rf"\1{HIDDEN}@"),
+    # Addresses whose path is the secret.
+    (re.compile(r"(hooks\.slack\.com/(?:services|workflows)/)[^\s\"'<>]+"), rf"\1{HIDDEN}"),
+    (re.compile(r"(?<!\d)\d{6,12}:[\w-]{30,}"), HIDDEN),
+    # Values in the query of an address, under names too short for the list below.
+    (re.compile(r"(?i)([?&](?:key|sig|code|auth|pass)=)[^\s&\"'<>]+"), rf"\1{HIDDEN}"),
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9+/._~=-]{8,}"), rf"\1 {HIDDEN}"),
     # Tokens with a recognisable shape.
     (re.compile(r"\beyJ[\w-]{5,}\.[\w-]{5,}(?:\.[\w-]*)?"), HIDDEN),
     (
         re.compile(
-            r"\b(?:gh[pousr]_|github_pat_|glpat-|sk-|sk_|pk_|rk_|gsk_|hf_|npg_|napi_|rnd_|vcp_|sbp_"
-            r"|xox[a-z]-|AKIA|ASIA|AIza)[\w-]{8,}"
+            r"\b(?:gh[pousr]_|github_pat_|glpat-|sk-|sk_|pk_|rk_|gsk_|hf_|npg_|napi_|rnd_|vc[a-z]_"
+            r"|whsec_|sbp_|xox[a-z]-|AKIA|ASIA|AIza)[\w-]{8,}"
         ),
         HIDDEN,
     ),
     # "name": "value", 'name': 'value', name=value and name: value, for names that sound secret.
-    (re.compile(rf"(?i)(\\?\"{_SECRET_NAME}\\?\"\s*:\s*){_VALUE}"), rf'\1"{HIDDEN}"'),
-    (re.compile(rf"(?i)('{_SECRET_NAME}'\s*:\s*){_VALUE}"), rf"\1'{HIDDEN}'"),
+    (re.compile(rf"(?i)(\\?\"{_SECRET_NAME}\\?\"\s*(?::|=>)\s*){_VALUE}"), rf'\1"{HIDDEN}"'),
+    (re.compile(rf"(?i)('{_SECRET_NAME}'\s*(?::|=>)\s*){_VALUE}"), rf"\1'{HIDDEN}'"),
     (re.compile(rf"(?i)\b({_SECRET_NAME}\s*[:=]\s*){_VALUE}"), rf"\1{HIDDEN}"),
+    # <password>value</password>, and the tables that debug pages show settings in.
+    (
+        re.compile(
+            rf"(?i)(\b{_SECRET_NAME}(?:>|(?:\s*</?\w{{1,20}}[^<>]{{0,200}}>){{1,6}})\s*)"
+            r"[^\s<>][^<>]*"
+        ),
+        rf"\1{HIDDEN}",
+    ),
     (re.compile(r"\b[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63})+\b"), "[email]"),
     # Long random-looking runs, for keys of a shape nobody listed.
     (re.compile(r"\b(?=[\w=-]{0,200}\d)(?=[\w=-]{0,200}[A-Za-z])[\w=-]{40,}"), HIDDEN),
