@@ -14,6 +14,5 @@
   "rewrites": [
     { "source": "/api/(.*)", "destination": { "service": "api" } },
     { "source": "/(.*)", "destination": { "service": "web" } }
-  ],
-  "crons": [{ "path": "/api/cron/tick", "schedule": "17 6 * * *" }]
+  ]
 }
