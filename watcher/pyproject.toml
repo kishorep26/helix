@@ -1,6 +1,6 @@
 [project]
 name = "helix-watcher"
-version = "0.1.0"
+version = "2.0.0"
 description = "Watches small live sites from GitHub Actions and records each outage, with its likely cause, as an issue"
 requires-python = ">=3.12"
 license = { text = "MIT" }
