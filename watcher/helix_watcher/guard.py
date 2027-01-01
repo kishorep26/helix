@@ -102,6 +102,10 @@ class Hosted:
     max_redirects: int = 5
     seconds_per_try: float = 10
     seconds_in_total: float = 25
+    #: Between two tries. Nothing is called broken after one.
+    retry_pause: float = 3
+    #: For each address that shows whether Helix's own network works.
+    seconds_per_control: float = 1.5
     #: A free Render service that is asleep takes about a minute to answer (63 s observed).
     wake_seconds_per_try: float = 90
     wake_seconds_in_total: float = 120

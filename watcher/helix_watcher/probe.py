@@ -272,7 +272,10 @@ def _read_text(body: bytes, headers: Mapping[str, str]) -> tuple[str, str | None
 def compare_status(check: Check, status: int) -> list[str]:
     if status in check.expect_status:
         return []
-    return [f"status {status}, expected {' or '.join(str(s) for s in check.expect_status)}"]
+    expected = " or ".join(str(s) for s in check.expect_status)
+    if len(check.expect_status) > 10:
+        expected = f"{min(check.expect_status)} to {max(check.expect_status)}"
+    return [f"status {status}, expected {expected}"]
 
 
 def compare_body(check: Check, body: str) -> list[str]:
