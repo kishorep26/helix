@@ -66,6 +66,17 @@ def test_the_whole_life_of_an_incident(tracker: FakeTracker) -> None:
     assert run(tracker, failing(PAUSED)) == "opened #2"
 
 
+def test_an_issue_closed_by_hand_is_opened_anew_while_the_site_is_down(
+    tracker: FakeTracker,
+) -> None:
+    """Nothing is stored to remember the closing, and a silent outage would be worse."""
+    run(tracker, failing(PAUSED))
+    tracker.close(1)
+    assert run(tracker, failing(PAUSED)) == "opened #2"
+    assert run(tracker, failing(PAUSED)) == "updated #2"
+    assert tracker.issues[1]["state"] == "closed"
+
+
 def test_other_sites_incidents_are_left_alone(tracker: FakeTracker) -> None:
     other = replace(SITE, name="Blog")
     run(tracker, failing(PAUSED, other))
