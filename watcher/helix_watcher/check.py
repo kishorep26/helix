@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from helix_watcher.causes import Basis, Cause, CauseName, bot_challenge, find_cause
-from helix_watcher.config import MAX_CHECKS, Check, Config, Host, Site
+from helix_watcher.config import Check, Config, Host, Site
 from helix_watcher.probe import ErrorKind, Observation, probe
 
 #: Pauses before the second and third try. A sleeping Render service that turns the first
@@ -31,8 +31,6 @@ CONTROL_TIMEOUT_SECONDS = 10.0
 CONTROL_FRESH_SECONDS = 5.0
 #: Failing tries, made while the runner's network was fine, needed to call a check broken.
 FAILURES_NEEDED = 2
-#: All at once, so that slow sites cannot add up to more than the time limit of the job.
-MAX_WORKERS = MAX_CHECKS
 
 type Probe = Callable[[Check], Observation]
 type Sleep = Callable[[float], None]
@@ -133,7 +131,9 @@ def check_sites(
             note = f"the watcher itself failed on this check ({type(exc).__name__})"
             return CheckResult(check, Status.NOT_CHECKED, note=note, watcher_failed=True)
 
-    with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, max(1, len(jobs)))) as pool:
+    # All at once, so that slow sites cannot add up to more than the time limit of the job. The
+    # settings file holds at most MAX_CHECKS checks.
+    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
         results = list(pool.map(run, jobs))
     by_site: dict[str, list[CheckResult]] = {site.name: [] for site in config.sites}
     for (site, _), result in zip(jobs, results, strict=True):
@@ -189,8 +189,10 @@ def run_check(
                 return CheckResult(check, Status.OK, tuple(tries), len(trusted_failures), note=note)
             continue
         good_in_a_row = 0
+        note = seen.unsure
         if challenge := bot_challenge(seen):
             note = f"a firewall stopped the watcher, so it cannot see the site ({challenge})"
+        if note:
             return CheckResult(check, Status.NOT_CHECKED, tuple(tries), note=note)
         if reason := _about_the_watcher(seen, host):
             turned_away = reason

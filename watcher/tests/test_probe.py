@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import gzip
 import http.server
+import ipaddress
 import json
 import shutil
 import socket
@@ -20,7 +21,7 @@ import pytest
 
 from helix_watcher import probe as probe_module
 from helix_watcher.config import Check, JsonScalar
-from helix_watcher.probe import ErrorKind, Step, compare, probe
+from helix_watcher.probe import ErrorKind, Step, compare_body, compare_status, probe
 
 type Page = tuple[str, str, bytes]
 
@@ -50,6 +51,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._start(302, {"Location": "/ok?token=abc"})
         elif path == "/loop":
             self._start(302, {"Location": "/loop"})
+        elif path == "/cookie-wall":  # sends everyone round until the cookie comes back
+            if "seen=yes" in self.headers.get("Cookie", ""):
+                self._start(200, {})
+            else:
+                self._start(302, {"Location": "/cookie-wall", "Set-Cookie": "seen=yes; Path=/"})
+        elif path == "/cookie-loop":
+            self._start(302, {"Location": "/cookie-loop", "Set-Cookie": "seen=yes"})
+        elif path == "/cookie-elsewhere":
+            port = self.headers["Host"].partition(":")[2]
+            to = f"http://127.0.0.1:{port}/cookies"
+            self._start(302, {"Location": to, "Set-Cookie": "seen=yes"})
+        elif path == "/cookies":
+            self._start(200, {})
+            self.wfile.write(b"with" if "Cookie" in self.headers else b"without")
         elif path == "/elsewhere":
             port = self.headers["Host"].partition(":")[2]
             self._start(307, {"Location": f"http://127.0.0.1:{port}/ok"})
@@ -222,7 +237,7 @@ def test_an_expected_redirect_is_not_followed(port: int) -> None:
     assert seen.status == 302
 
 
-@pytest.mark.parametrize("path", ["/loop", "/bad-target"])
+@pytest.mark.parametrize("path", ["/loop", "/cookie-loop", "/bad-target"])
 def test_bad_redirects(port: int, path: str) -> None:
     seen = ask(port, path)
     assert seen.error is not None
@@ -305,16 +320,15 @@ def test_certificates(
 )
 def test_expected_json(body: str, expected: dict[str, JsonScalar], problem: str | None) -> None:
     check = Check("test", "https://a.example/", 5, expect_json=expected)
-    assert compare(check, 200, body) == ([problem] if problem else [])
+    assert compare_body(check, body) == ([problem] if problem else [])
 
 
 def test_expected_text_and_status() -> None:
     check = Check("test", "https://a.example/", 5, expect_status=(200, 204), expect_text="cart")
-    assert compare(check, 204, "the cart") == []
-    assert compare(check, 500, "oops", cut=True) == [
-        "status 500, expected 200 or 204",
-        'the text "cart" is not on the page in the first 1 MB',
-    ]
+    assert compare_status(check, 204) == []
+    assert compare_status(check, 500) == ["status 500, expected 200 or 204"]
+    assert compare_body(check, "the cart") == []
+    assert compare_body(check, "oops") == ['the text "cart" is not on the page']
 
 
 TEXT = "Café — in den Warenkorb"
@@ -326,6 +340,8 @@ TEXT = "Café — in den Warenkorb"
         # Some servers compress whatever the request asks for, or hold only compressed files.
         ("text/html; charset=utf-8", "gzip", gzip.compress(TEXT.encode())),
         ("text/html; charset=utf-8", "deflate", zlib.compress(TEXT.encode())),
+        ("text/html; charset=utf-8", "deflate", zlib.compress(TEXT.encode(), wbits=-15)),
+        ("text/html; charset=utf-8", "utf-8", TEXT.encode()),  # a mistake that browsers ignore
         ('text/html; charset="windows-1252"', "", TEXT.encode("cp1252")),
         ("text/html", "", b'<meta charset="windows-1252">' + TEXT.encode("cp1252")),
         ("text/html; charset=no-such-thing", "", TEXT.encode()),
@@ -340,6 +356,12 @@ def test_text_is_found_however_the_page_is_encoded(
         assert seen.problems == ()
 
 
+def test_a_japanese_mail_style_encoding_is_read() -> None:
+    page = ("text/html; charset=iso-2022-jp", "", "日本".encode("iso-2022-jp"))
+    for port in serve(page=page):
+        assert probe(Check("t", f"http://127.0.0.1:{port}/page", 5, expect_text="日本")).ok
+
+
 def test_json_with_a_byte_order_mark_is_read() -> None:
     for port in serve(page=("application/json", "", b'\xef\xbb\xbf{"status": "ok"}')):
         check = Check("t", f"http://127.0.0.1:{port}/page", 5, expect_json={"status": "ok"})
@@ -350,7 +372,8 @@ def test_a_small_page_cannot_unpack_into_a_huge_one() -> None:
     bomb = gzip.compress(b"x" * (50 * 1024 * 1024))
     for port in serve(page=("text/plain", "gzip", bomb)):
         seen = probe(Check("t", f"http://127.0.0.1:{port}/page", 5, expect_text="y"))
-        assert seen.problems == ('the text "y" is not on the page in the first 1 MB',)
+        assert seen.problems == ()
+        assert "1 MB" in (seen.unsure or "")
 
 
 def test_damaged_compression_is_a_result_and_not_a_crash() -> None:
@@ -358,17 +381,57 @@ def test_damaged_compression_is_a_result_and_not_a_crash() -> None:
         assert ask(port, "/page").ok
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Brotli needs a dependency. Decide: add one, or answer 'could not check' instead.",
+BROTLI = b"\x1b\x04\x00\xf8\x8d\x94\x6e"
+
+
+@pytest.mark.parametrize(
+    ("page", "reason"),
+    [
+        (("text/plain", "br", BROTLI), "compressed with br"),
+        (("text/plain", "gzip, zstd", b"\x28\xb5\x2f\xfd"), "compressed with zstd"),
+        (("text/plain", "", b"x" * 2**20 + b"hello"), "first 1 MB"),
+        (("application/json", "", b'{"a": "' + b"x" * 2**20 + b'", "status": "ok"}'), "1 MB"),
+        (("text/plain; charset=macintosh", "", "é".encode("mac-roman")), "character encoding"),
+    ],
 )
-def test_a_page_in_brotli_is_not_called_broken() -> None:
-    for port in serve(page=("text/plain", "br", b"\x1b\x04\x00\xf8\x8d\x94\x6e")):
+def test_a_page_that_cannot_be_read_is_neither_broken_nor_fine(page: Page, reason: str) -> None:
+    for port in serve(page=page):
+        url = f"http://127.0.0.1:{port}/page"
+        for check in (
+            Check("t", url, 5, expect_text="hello"),
+            Check("t", url, 5, expect_json={"status": "ok"}),
+        ):
+            seen = probe(check)
+            assert seen.problems == ()
+            assert not seen.ok
+            assert reason in (seen.unsure or "")
+        # What does not depend on the text is still judged.
+        assert probe(Check("t", url, 5)).ok
+        seen = probe(Check("t", url, 5, expect_status=(204,), expect_text="hello"))
+        assert seen.problems == ("status 200, expected 204",)
+        assert seen.unsure is None
+
+
+def test_text_before_the_read_limit_is_enough() -> None:
+    for port in serve(page=("text/plain", "", b"hello" + b"x" * 2**21)):
         assert probe(Check("t", f"http://127.0.0.1:{port}/page", 5, expect_text="hello")).ok
 
 
+def test_a_redirect_that_waits_for_its_cookie_is_followed(port: int) -> None:
+    """Browsers send the cookie back, so visitors see a working site."""
+    assert ask(port, "/cookie-wall").ok
+    assert ask(port, "/cookies").body == "without"  # nothing is kept between two requests
+
+
+def test_a_cookie_does_not_go_to_another_host(port: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    public = ipaddress.ip_address("1.1.1.1")
+    monkeypatch.setattr(ipaddress, "ip_address", lambda _: public)
+    assert ask(port, "/cookie-elsewhere", host="localhost").body == "without"
+    assert ask(port, "/cookie-elsewhere").body == "with"
+
+
 def test_a_long_but_finite_chain_of_redirects_is_followed(port: int) -> None:
-    assert ask(port, "/hops/8").ok
+    assert ask(port, "/hops/19").ok  # browsers follow 20
 
 
 @pytest.mark.parametrize("path", ["/to-umlaut", "/to-space"])

@@ -23,13 +23,16 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
+from http.cookiejar import CookieJar
 from urllib.parse import quote, urljoin, urlsplit
+from urllib.request import Request
 
 from helix_watcher import __version__
 from helix_watcher.config import Check, JsonScalar
 from helix_watcher.redact import keep_headers, redact, redact_url
 
-MAX_REDIRECTS = 10
+#: As many as browsers follow.
+MAX_REDIRECTS = 20
 #: How much of a body is compared with expect_text and expect_json.
 MAX_BODY_BYTES = 1024 * 1024
 #: How much of it, with secrets removed, the cause rules may look at.
@@ -37,8 +40,11 @@ MAX_KEPT_CHARS = 64 * 1024
 
 #: Encodings a page may name. Python knows many more, some of them slow or not for text.
 _CHARSET = re.compile(
-    r"(?:utf-?(?:8|16)|us-ascii|iso-8859-|latin|windows-|cp125|shift|euc-|gb|big5|koi8)[\w-]*", re.I
+    r"(?:utf-?(?:8|16)|us-ascii|iso-(?:8859|2022)-|latin|windows-|cp125|shift|euc-|gb|big5|koi8)[\w-]*",
+    re.I,
 )
+#: Compression that browsers understand and the standard library does not.
+_UNREADABLE = re.compile(r"\b(?:br|zstd|compress)\b")
 _META_CHARSET = re.compile(rb"<meta[^>]{0,200}charset=[\"']?([\w-]{1,40})", re.I)
 
 _REDIRECTS = (301, 302, 303, 307, 308)
@@ -92,10 +98,12 @@ class Observation:
     error: ProbeError | None = None
     #: How the response differs from what helix.yml expects; empty when it matches.
     mismatches: tuple[str, ...] = ()
+    #: Why the content could not be compared, when nothing else was wrong.
+    unsure: str | None = None
 
     @property
     def ok(self) -> bool:
-        return self.error is None and not self.mismatches
+        return self.error is None and not self.mismatches and self.unsure is None
 
     @property
     def got_response(self) -> bool:
@@ -121,6 +129,8 @@ class _Facts:
     tls_version: str | None = None
     issuer: str | None = None
     expires: datetime | None = None
+    #: Kept for the redirects of one probe. Some sites send everyone round until a cookie is back.
+    cookies: CookieJar = field(default_factory=CookieJar)
 
 
 class _ProbeFailed(Exception):
@@ -132,7 +142,6 @@ class _ProbeFailed(Exception):
 
 class _Deadline:
     def __init__(self, seconds: float) -> None:
-        self.seconds = seconds
         self._end = time.monotonic() + seconds
 
     def left(self) -> float:
@@ -158,10 +167,16 @@ def probe(check: Check) -> Observation:
             message = f"the response was not complete within {check.timeout:g} s"
         error = ProbeError(ErrorKind.TIMEOUT, facts.step, message)
     seconds = time.monotonic() - start
-    text, cut = _read_text(facts.body, facts.headers)
+    text, doubt = _read_text(facts.body, facts.headers)
     mismatches: list[str] = []
+    unsure = None
     if error is None and facts.status is not None:
-        mismatches = compare(check, facts.status, text, cut=cut)
+        mismatches = compare_status(check, facts.status)
+        content = compare_body(check, text)
+        if doubt is None:
+            mismatches += content
+        elif content and not mismatches:
+            unsure = f"the content could not be compared with helix.yml: {doubt}"
     return Observation(
         url=redact_url(check.url),
         method=check.method,
@@ -177,51 +192,65 @@ def probe(check: Check) -> Observation:
         certificate_expires=facts.expires,
         error=error,
         mismatches=tuple(redact(m) for m in mismatches),
+        unsure=unsure,
     )
 
 
-def _read_text(body: bytes, headers: Mapping[str, str]) -> tuple[str, bool]:
-    """Unpack and decode a body as a browser would. Also says whether its end is missing."""
-    cut = len(body) >= MAX_BODY_BYTES
+def _read_text(body: bytes, headers: Mapping[str, str]) -> tuple[str, str | None]:
+    """Unpack and decode a body as a browser would.
+
+    Also returns why something that is missing from the text may still be on the page.
+    """
     # The request asks for plain content, but some servers only have a compressed copy.
-    if headers.get("content-encoding", "").strip().lower() in ("gzip", "x-gzip", "deflate"):
-        with suppress(zlib.error):  # then it is shown as it came
-            body = zlib.decompressobj(zlib.MAX_WBITS | 32).decompress(body, MAX_BODY_BYTES)
-            cut = cut or len(body) >= MAX_BODY_BYTES
+    encoding = headers.get("content-encoding", "").strip().lower()
+    if packed := _UNREADABLE.search(encoding):
+        return "", f"the page is compressed with {packed.group()}, which Helix cannot unpack"
+    cut = len(body) >= MAX_BODY_BYTES
+    if encoding in ("gzip", "x-gzip", "deflate"):
+        # Zlib's own header or gzip's, then none at all, which some servers call deflate too.
+        for header in (zlib.MAX_WBITS | 32, -zlib.MAX_WBITS):
+            with suppress(zlib.error):  # when both fail it is shown as it came
+                body = zlib.decompressobj(header).decompress(body, MAX_BODY_BYTES)
+                cut = cut or len(body) >= MAX_BODY_BYTES
+                break
+    doubt = "Helix reads only the first 1 MB of a page" if cut else None
     named = re.search(r"charset=[\"']?([\w-]+)", headers.get("content-type", ""), re.I)
     meta = _META_CHARSET.search(body[:2048])
     charset = named.group(1) if named else meta.group(1).decode() if meta else "utf-8"
-    if body.startswith(b"\xef\xbb\xbf") or not _CHARSET.fullmatch(charset):
+    if body.startswith(b"\xef\xbb\xbf"):
         charset = "utf-8-sig"
-    try:
-        return body.decode(charset, errors="replace"), cut
-    except LookupError:
-        return body.decode("utf-8", errors="replace"), cut
+    if _CHARSET.fullmatch(charset):
+        with suppress(LookupError):
+            return body.decode(charset, errors="replace"), doubt
+    text = body.decode(errors="replace")
+    if "\ufffd" in text:
+        doubt = doubt or "the page names a character encoding that Helix does not know"
+    return text, doubt
 
 
-def compare(check: Check, status: int, body: str, *, cut: bool = False) -> list[str]:
-    """List how a response differs from what the check expects."""
+def compare_status(check: Check, status: int) -> list[str]:
+    if status in check.expect_status:
+        return []
+    return [f"status {status}, expected {' or '.join(str(s) for s in check.expect_status)}"]
+
+
+def compare_body(check: Check, body: str) -> list[str]:
+    """List how a body differs from what the check expects."""
     problems = []
-    if status not in check.expect_status:
-        expected = " or ".join(str(s) for s in check.expect_status)
-        problems.append(f"status {status}, expected {expected}")
-    limit = " in the first 1 MB" if cut else ""
     if check.expect_text is not None and check.expect_text not in body:
-        problems.append(f"the text {_show(check.expect_text)} is not on the page{limit}")
-    if check.expect_json:
-        try:
-            data = json.loads(body)
-        except (ValueError, RecursionError):
-            problems.append(f"the response is not valid JSON{limit}")
-        else:
-            for path, expected_value in check.expect_json.items():
-                found, value = _look_up(data, path)
-                if not found:
-                    problems.append(f"the JSON has no field '{path}'")
-                elif not _same(value, expected_value):
-                    problems.append(
-                        f"JSON field '{path}' is {_show(value)}, expected {_show(expected_value)}"
-                    )
+        problems.append(f"the text {_show(check.expect_text)} is not on the page")
+    if not check.expect_json:
+        return problems
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        return [*problems, "the response is not valid JSON"]
+    for path, expected in check.expect_json.items():
+        found, value = _look_up(data, path)
+        if not found:
+            problems.append(f"the JSON has no field '{path}'")
+        elif not _same(value, expected):
+            problems.append(f"JSON field '{path}' is {_show(value)}, expected {_show(expected)}")
     return problems
 
 
@@ -417,6 +446,11 @@ def _exchange(
     }
     if body_type is not None and body is not None:
         headers["Content-Type"] = body_type
+    # The cookie jar of the standard library decides which cookies may go to which address.
+    request = Request(facts.url)
+    facts.cookies.add_cookie_header(request)
+    if cookie := request.get_header("Cookie"):
+        headers["Cookie"] = cookie
 
     # A socket timeout restarts with every byte, so a slow drip could last for ever. This ends
     # the connection at the deadline. It calls the plain socket's shutdown because the TLS
@@ -436,6 +470,7 @@ def _exchange(
     try:
         connection.request(method, target, body=body, headers=headers)
         response = connection.getresponse()
+        facts.cookies.extract_cookies(response, request)
         facts.status = response.status
         for name, value in response.getheaders():
             facts.headers.setdefault(name.lower(), value)

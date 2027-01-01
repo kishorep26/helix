@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import errno
+import threading
 from dataclasses import replace
 
 import pytest
 
 from helix_watcher.causes import CauseName
 from helix_watcher.check import (
-    MAX_WORKERS,
     RETRY_PAUSES,
     CheckResult,
     SiteResult,
@@ -95,6 +95,16 @@ def test_a_firewall_challenge_is_not_an_outage() -> None:
     assert "firewall" in (result.note or "")
 
 
+def test_a_page_that_cannot_be_read_is_neither_an_outage_nor_a_repair() -> None:
+    unsure = replace(GOOD, unsure="the page is compressed with br")
+    for had_incident in (False, True):
+        result, pauses = run(unsure, had_incident=had_incident)
+        assert result.status is Status.NOT_CHECKED
+        assert result.note == unsure.unsure
+        assert not result.watcher_failed
+        assert pauses.taken == []
+
+
 def test_a_repair_needs_two_good_answers_in_a_row() -> None:
     assert len(run(GOOD, had_incident=True)[0].tries) == 2
     assert run(BAD, GOOD, GOOD, had_incident=True)[0].status is Status.OK
@@ -168,6 +178,14 @@ def test_an_address_the_runner_has_no_route_to_is_not_an_outage() -> None:
     assert "IPv6" in (result.note or "")
 
 
-def test_every_check_can_run_at_once() -> None:
+def test_every_check_runs_at_once() -> None:
     """A second round of slow checks would outlast the 20 minutes in the example workflow."""
-    assert MAX_WORKERS >= MAX_CHECKS
+    together = threading.Barrier(MAX_CHECKS, timeout=10)
+
+    def ask(check: Check) -> Observation:
+        together.wait()
+        return GOOD
+
+    config = Config((site("A", *(str(n) for n in range(MAX_CHECKS))),))
+    (result,) = check_sites(config, ask=ask, control=network(True), sleep=Pauses())
+    assert result.status is Status.OK
