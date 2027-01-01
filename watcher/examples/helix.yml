@@ -1,0 +1,24 @@
+# The sites Helix watches. Try it on your own computer: helix check --dry-run
+sites:
+  # The shortest form: a name and an address that must answer with 200.
+  - name: My portfolio
+    checks:
+      - https://example.com/
+
+  - name: My shop
+    host: vercel # vercel, render or generic; guessed from the address when left out
+    repo: your-name/my-shop # optional: the code behind the site, linked in the issue
+    checks:
+      - name: home page
+        url: https://my-shop.example.com/
+        expect_text: Add to cart # a page can answer 200 and still be broken
+
+      # A health page that names what is broken lets Helix name it too.
+      # This one wakes a free database on every run: see "How often" in the README.
+      - name: health
+        url: https://my-shop.example.com/api/health
+        expect_status: 200 # or a list: [200, 204]
+        expect_json:
+          status: ok
+          checks.database: true # dots reach into nested fields
+        timeout: 20 # seconds; 30 by default, 120 on Render, whose free apps wake slowly
